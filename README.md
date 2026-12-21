@@ -12,7 +12,7 @@
 
 **An agent skill is code your agent will run.**
 
-**58 Python + 8 Rust tests · ~15x faster Rust core · 0 lines of scanned code executed**
+**58 Python + 8 Rust tests · ~20x faster Rust core · 0 lines of scanned code executed**
 
 Built for a library of 2,200+ skills, where one fake repo — a pipe-to-shell install step, a secret-exfiltration snippet, a prompt injection hidden in `SKILL.md` — can compromise the whole setup.
 
@@ -121,7 +121,7 @@ Optional Rust core, for speed:
 cd sentinel-core && cargo build --release
 ```
 
-Scanning is the hot path, so it has a **Rust core** (`sentinel-core/`, std-only, zero crates): parallel file walk + an Aho-Corasick automaton matching every literal trigger in one pass per file. It prints the same JSON as the Python scanner, and `sentinel.py` delegates to it automatically when the binary is built — falling back to pure Python when it isn't (`SENTINEL_NO_CORE=1` forces Python). Measured on `psf/requests` (128 files): **~30 ms Rust vs ~460 ms Python**, same verdict on the parity test suite, which runs in CI.
+Scanning is the hot path, so it has a **Rust core** (`sentinel-core/`, std-only, zero crates): parallel file walk + an Aho-Corasick automaton matching every literal trigger in one pass per file. It prints the same JSON as the Python scanner, and `sentinel.py` delegates to it automatically when the binary is built — falling back to pure Python when it isn't (`SENTINEL_NO_CORE=1` forces Python). Measured on `psf/requests` (128 files): **~90 ms Rust vs ~1,900 ms Python (median)**, same verdict on the parity test suite, which runs in CI.
 
 ## Commands
 
@@ -149,7 +149,7 @@ No. SAFE is evidence, not permission. A human still approves every install.
 No. A `.sentinelignore` inside a scanned repo is never honored. Exclusions come only from the operator's `--ignore` / `--ignore-file`, are listed in the result, and force WRAPPER-ONLY.
 
 **Why two engines?**
-Python runs anywhere with zero dependencies. The Rust core makes the hot path ~15x faster. A parity test suite keeps their verdicts identical.
+Python runs anywhere with zero dependencies. The Rust core makes the hot path ~20x faster. A parity test suite keeps their verdicts identical.
 
 **What if a file cannot be scanned?**
 It is reported as `skipped-unscanned-file` and forces WRAPPER-ONLY. Unscanned is never SAFE.
