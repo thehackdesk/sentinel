@@ -30,8 +30,8 @@ permission — **nothing installs without human approval.**
 
 ```console
 $ python3 sentinel.py https://github.com/psf/requests tests/fixtures/fake
-⚠️ requests: WRAPPER-ONLY  risk 6/100 (grade A)
-   Reference only — install-risk×1; licence Apache.
+⚠️ requests: WRAPPER-ONLY  risk 40/100 (grade C)
+   Reference only — unscanned×13, install-risk×1; licence Apache.
    128 files · licence Apache
    [risky] install-command — README.md:35
 
@@ -80,13 +80,19 @@ That is a stateful workflow with a human gate — not code generation.
 
 A scanner that flags everything gets ignored. Sentinel weights findings by
 *how executable the file is for an agent*: code and `SKILL.md`/README install
-steps count fully; test fixtures, prose docs, CI dependency installs, and
-the scanner's own detection patterns are evidence, not a block. Real-world
-check (2026-12-21): `psf/requests` (128 files) → WRAPPER-ONLY risk 6/100
-(one README install line), `octocat/Hello-World` → risk 10/100 (no licence),
-Sentinel scanning itself → WRAPPER-ONLY 40/100 (its README mentions the
-attack patterns it blocks and it legitimately shells out to `git clone` —
-and says so instead of exempting itself).
+steps count fully; only prose mentions of pipe-to-shell and CI dependency
+installs are weighted down. Critical findings in `examples/`, `tests/`,
+`target/` or `queue/` still block — an agent can be told to run any of
+them — and there is no exemption for detection-pattern definitions.
+Files Sentinel cannot scan (unknown type, or over the 10 MB cap) are
+reported as `skipped-unscanned-file` and force WRAPPER-ONLY: unscanned
+is never SAFE. Real-world check (2026-12-21, v0.4.0): `psf/requests`
+(128 files) → WRAPPER-ONLY risk 40/100 (one README install line, plus 13
+unscanned test-certificate files), `octocat/Hello-World` → risk 10/100
+(no licence). An independent review found bypasses in v0.3.0 (fixture
+downgrading, quarantine name collisions, stale approvals, Rust/Python
+rule drift, board XSS); v0.4.0 fixes them, with a regression test for
+each and a Python↔Rust verdict-parity test.
 
 ## Quickstart
 
@@ -97,7 +103,7 @@ python3 sentinel.py path/to/skill --format json       # machine-readable
 python3 sentinel.py path/to/skill --format sarif      # GitHub code scanning
 python3 board.py                                      # review board -> board.html
 python3 sentinel.py --decide queue/<entry>.json approve   # human gate
-python3 -m unittest discover -s tests                 # 14 tests (+3 Rust)
+python3 -m unittest discover -s tests                 # 29 tests (+5 Rust)
 ```
 
 ## Fast core, in Rust
@@ -109,11 +115,12 @@ in one pass per file. It prints the same JSON as the Python scanner, and
 `sentinel.py` delegates to it automatically when the binary is built —
 falling back to pure Python when it isn't (`SENTINEL_NO_CORE=1` forces
 Python). Measured on `psf/requests` (128 files): **~30 ms Rust vs
-~460 ms Python, same verdict (WRAPPER-ONLY, 6/100)**.
+~460 ms Python; both engines return the same verdict on the parity
+test suite, which runs in CI.**
 
 ```bash
 cd sentinel-core && cargo build --release   # optional, for speed
-cargo test                                  # 3 core tests
+cargo test                                  # 5 core tests
 ```
 
 Stdlib-only Python 3.9+ otherwise — no dependencies, runs anywhere
@@ -127,6 +134,10 @@ as a gate. The OpenClaw skill lives in `skills/sentinel/SKILL.md` (copy into
 Pattern scanning is a bouncer, not a proof: novel obfuscation can slip past,
 and a SAFE verdict still needs the human gate. Sentinel never executes
 scanned code, so runtime-only behaviour is out of scope by design.
+Quarantine clones are keyed by a hash of the full URL and always cloned
+fresh; a human approval is preserved across re-scans only when the
+tree's content fingerprint is unchanged — changed content goes back to
+pending.
 
 Built during the OpenClaw Challenge entry period (Dec 16–23, 2026) —
 Workshop Wonders track.

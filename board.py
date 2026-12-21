@@ -1,37 +1,45 @@
 #!/usr/bin/env python3
 """Render queue/*.json into a static review board (board.html).
-Self-contained: no external requests, works offline, dark premium."""
+Self-contained: no external requests, works offline, dark premium.
+Every value that came from a scanned repo is HTML-escaped before it
+reaches the page — the board must never become the payload."""
 import html, json
 from collections import Counter
 from pathlib import Path
 
-here = Path(__file__).parent
-rows, verdicts, decisions = [], Counter(), Counter()
-for f in sorted((here/"queue").glob("*.json")):
-    r = json.loads(f.read_text())
-    verdicts[r["verdict"]] += 1; decisions[r.get("decision","pending")] += 1
-    color = {"SAFE":"#22c55e","WRAPPER-ONLY":"#f59e0b","FAKE":"#ef4444"}[r["verdict"]]
-    score = r.get("risk_score", 0)
-    ev = "<br>".join(
-        f"<span class='lvl {x['level']}'>{x['level']}</span> {html.escape(x['rule'])}"
-        f" — {html.escape(x['file'])}:{x['line']}"
-        for x in r["findings"] if x["level"] != "info") or "no findings"
-    rows.append(
-        f"<tr data-verdict='{r['verdict']}'><td><strong>{html.escape(r['name'])}</strong>"
-        f"<div class='sum'>{html.escape(r.get('summary',''))}</div></td>"
-        f"<td style='color:{color};font-weight:700'>{r['verdict']}</td>"
-        f"<td><div class='bar'><i style='width:{score}%;background:{color}'></i></div>{score}/100 · {r.get('grade','?')}</td>"
-        f"<td>{r['license'] or 'none'}</td>"
-        f"<td>{r['counts']['critical']} critical / {r['counts']['risky']} risky</td>"
-        f"<td class='ev'>{ev}</td><td>{r.get('decision','pending')}</td></tr>")
+def _int(v, lo=0, hi=100):
+    try: return max(lo, min(hi, int(v)))
+    except (TypeError, ValueError): return lo
 
-total = sum(verdicts.values())
-cards = "".join(
-    f"<div class='card'><b>{n}</b><span>{label}</span></div>"
-    for label, n in [("scanned", total), ("SAFE", verdicts["SAFE"]),
-                     ("WRAPPER-ONLY", verdicts["WRAPPER-ONLY"]), ("FAKE blocked", verdicts["FAKE"]),
-                     ("awaiting human", decisions["pending"])])
-(here/"board.html").write_text(f"""<!doctype html><meta charset=utf-8>
+def render(queue_dir, out_path):
+    queue_dir, out_path = Path(queue_dir), Path(out_path)
+    rows, verdicts, decisions = [], Counter(), Counter()
+    for f in sorted(queue_dir.glob("*.json")):
+        r = json.loads(f.read_text())
+        verdict = r.get("verdict", "?")
+        verdicts[verdict] += 1; decisions[r.get("decision", "pending")] += 1
+        color = {"SAFE": "#22c55e", "WRAPPER-ONLY": "#f59e0b", "FAKE": "#ef4444"}.get(verdict, "#9ca3af")
+        score = _int(r.get("risk_score", 0))
+        counts = r.get("counts") or {}
+        ev = "<br>".join(
+            f"<span class='lvl {html.escape(str(x.get('level','')))}'>{html.escape(str(x.get('level','')))}</span> "
+            f"{html.escape(str(x.get('rule','')))} — {html.escape(str(x.get('file','')))}:{_int(x.get('line',1),1,10**9)}"
+            for x in r.get("findings", []) if x.get("level") != "info") or "no findings"
+        rows.append(
+            f"<tr data-verdict='{html.escape(str(verdict), quote=True)}'><td><strong>{html.escape(str(r.get('name','')))}</strong>"
+            f"<div class='sum'>{html.escape(str(r.get('summary','')))}</div></td>"
+            f"<td style='color:{color};font-weight:700'>{html.escape(str(verdict))}</td>"
+            f"<td><div class='bar'><i style='width:{score}%;background:{color}'></i></div>{score}/100 · {html.escape(str(r.get('grade','?')))}</td>"
+            f"<td>{html.escape(str(r.get('license') or 'none'))}</td>"
+            f"<td>{_int(counts.get('critical',0),0,10**9)} critical / {_int(counts.get('risky',0),0,10**9)} risky</td>"
+            f"<td class='ev'>{ev}</td><td>{html.escape(str(r.get('decision','pending')))}</td></tr>")
+    total = sum(verdicts.values())
+    cards = "".join(
+        f"<div class='card'><b>{n}</b><span>{label}</span></div>"
+        for label, n in [("scanned", total), ("SAFE", verdicts["SAFE"]),
+                         ("WRAPPER-ONLY", verdicts["WRAPPER-ONLY"]), ("FAKE blocked", verdicts["FAKE"]),
+                         ("awaiting human", decisions["pending"])])
+    out_path.write_text(f"""<!doctype html><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>Sentinel — Review Queue</title>
 <style>
@@ -60,4 +68,8 @@ function filter(){{const q=document.getElementById('q').value.toLowerCase(),v=do
 document.querySelectorAll('tr[data-verdict]').forEach(tr=>{{
 tr.style.display=(!v||tr.dataset.verdict===v)&&tr.textContent.toLowerCase().includes(q)?'':'none'}})}}
 </script>""")
-print("board.html written,", total, "entries")
+    return total
+
+if __name__ == "__main__":
+    here = Path(__file__).parent
+    print("board.html written,", render(here / "queue", here / "board.html"), "entries")
