@@ -31,7 +31,7 @@ permission — **nothing installs without human approval.**
 ```console
 $ python3 sentinel.py https://github.com/psf/requests tests/fixtures/fake
 ⚠️ requests: WRAPPER-ONLY  risk 40/100 (grade C)
-   Reference only — unscanned×13, install-risk×1; licence Apache.
+   Reference only — unscanned×13, install-risk×3; licence Apache.
    128 files · licence Apache
    [risky] install-command — README.md:35
 
@@ -103,7 +103,7 @@ python3 sentinel.py path/to/skill --format json       # machine-readable
 python3 sentinel.py path/to/skill --format sarif      # GitHub code scanning
 python3 board.py                                      # review board -> board.html
 python3 sentinel.py --decide queue/<entry>.json approve   # human gate
-python3 -m unittest discover -s tests                 # 40 tests (+5 Rust)
+python3 -m unittest discover -s tests                 # 48 tests (+8 Rust)
 ```
 
 ## Fast core, in Rust
@@ -120,7 +120,7 @@ test suite, which runs in CI.**
 
 ```bash
 cd sentinel-core && cargo build --release   # optional, for speed
-cargo test                                  # 5 core tests
+cargo test                                  # 8 core tests
 ```
 
 Stdlib-only Python 3.9+ otherwise — no dependencies, runs anywhere
@@ -134,6 +134,13 @@ as a gate. The OpenClaw skill lives in `skills/sentinel/SKILL.md` (copy into
 Pattern scanning is a bouncer, not a proof: novel obfuscation can slip past,
 and a SAFE verdict still needs the human gate. Sentinel never executes
 scanned code, so runtime-only behaviour is out of scope by design.
+A `.sentinelignore` inside a scanned repo is **never honored** — the repo
+being scanned does not get to choose what the scanner skips. Exclusions
+come only from the operator's `--ignore` flag, are listed in the result,
+and force WRAPPER-ONLY. Sentinel scans itself that way
+(`--ignore tests --ignore sentinel.py --ignore sentinel-core/src/main.rs …`)
+because its source and tests contain the attack strings it detects;
+self-scan verdict: WRAPPER-ONLY 40/100, never SAFE.
 Quarantine clones are keyed by a hash of the full URL and always cloned
 fresh; a human approval is preserved across re-scans only when the
 tree's content fingerprint is unchanged — changed content goes back to

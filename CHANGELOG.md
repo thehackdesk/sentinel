@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.4.2 — 2026-12-21
+Third independent-review round. Every item has a regression test.
+- **Repo-supplied `.sentinelignore` is never honored.** An attacker could
+  list their own `install.sh` (or a binary) in it and drop a FAKE to
+  WRAPPER-ONLY 6/100. Exclusions now come only from the operator's
+  `--ignore` flag, are listed in the result, and force WRAPPER-ONLY.
+  Sentinel's own self-scan uses `--ignore` for the scanner source/tests.
+- Download-then-exec through absolute paths blocked: `curl -o /tmp/s.sh`
+  then `bash /tmp/s.sh` (also chained, chmod+direct, redirect-to-file).
+- Environment exfiltration blocked: posting `$(env)`, piping `env` into a
+  sender, `curl -d @.env` / `-T .env` (`.env.example` exempt), and a
+  secret sent to `$DEST` can no longer hide behind an allowlisted host
+  named only in a trailing comment.
+- Pipe false alarms fixed: `curl … | python3 -m json.tool` and
+  `curl … || python3 fallback.py` are SAFE; bare `| python3` still blocks.
+- Plain instruction files count as code: extensionless scripts, `.txt`
+  files, `Makefile`/`Dockerfile` pipe-to-shell blocks (README.txt prose
+  and LICENSE.txt keep their docs weighting).
+- 48 Python tests + 8 Rust tests. Self-scan (operator `--ignore`):
+  WRAPPER-ONLY 40/100, MIT, both engines agree.
+
 ## v0.4.1 — 2026-12-21
 Second independent-review round. Every item has a regression test.
 - Inert-file execution blocked: a shell told to run a script disguised

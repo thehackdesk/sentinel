@@ -11,20 +11,24 @@ review queue:
 
 Stdlib only. Nothing scanned is executed, imported, or installed.
 """
-import argparse, hashlib, json, math, os, re, shutil, subprocess, sys
+import argparse, fnmatch, hashlib, json, math, os, re, shutil, subprocess, sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 
 # Pipe target: a shell or interpreter, optionally through tee/cat and sudo.
 # The shell name must be a whole word, so `| sha256sum` never matches, and
 # there is no length cap before the pipe, so a long URL cannot hide it.
-_PIPE = (r"(?:\\\n[^\n]*?|\n\s*)?\|\s*"
+# A single pipe only: `curl … || python3 fallback.py` is an OR-fallback
+# running a local file, not stdin execution. `| python3 -m json.tool`
+# feeds stdin to a module as data, so it is not pipe-to-shell either;
+# bare `| python3` / `| python3 -` still block.
+_PIPE = (r"(?:\\\n[^\n]*?|\n\s*)?(?<!\|)\|(?!\|)\s*"
          r"(?:(?:tee|cat)\b[^\n|]*\|\s*)*"
          r"(?:sudo\s+(?:-\w+\s+)*)?(?:env\s+(?:\w+=\S+\s+)*)?"
-         r"(?:/bin/|/usr/bin/)?(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby|php)\b")
+         r"(?:/bin/|/usr/bin/)?(?:(?:ba|z|da|k)?sh|python3?(?!\s+-m\b)|node|perl|ruby|php)\b")
 # (regex, rule, category) — critical = block outright
 CRITICAL = [
     (r"\bcurl\b[^\n]*?" + _PIPE, "curl-pipe-shell", "remote-code-exec"),
@@ -97,7 +101,24 @@ def context_of(rel: str, name: str):
     parts = Path(rel).parts
     if any(p in ("tests","test","fixtures","__tests__","examples") for p in parts) or name.startswith("test_"):
         return "fixture"
-    if Path(rel).suffix.lower() in EXEC_EXT: return "code"
+    suffix = Path(rel).suffix.lower()
+    # Files an agent/shell/build tool executes or follows as instructions
+    # count fully, whatever their name: Makefile/Dockerfile, plain .txt
+    # instruction files, and extensionless scripts (install, run, setup).
+    # Only well-known prose names keep the docs weighting.
+    if name.lower() in ("makefile","gnumakefile","dockerfile","jenkinsfile",
+                        "rakefile","gemfile","vagrantfile","justfile","brewfile",
+                        "podfile","cmakelists.txt") or suffix in EXEC_EXT \
+            or suffix in (".txt",".mk"):
+        if name.upper() in ("README.TXT","INSTALL.TXT"): return "readme"
+        if name.upper().startswith(("LICENSE","LICENCE","COPYING")): return "docs"
+        return "code"
+    if suffix == "":
+        if name.upper() == "README": return "readme"
+        if name.upper().startswith(("LICENSE","LICENCE","COPYING","CHANGELOG",
+                                    "AUTHORS","CONTRIBUTORS","NOTICE")):
+            return "docs"
+        return "code"
     # SKILL.md/AGENTS.md are instructions an agent follows verbatim: a
     # pipe-to-shell there is an install step however it is formatted
     # (list item, backticks, prose). README prose gets one notch less.
@@ -165,13 +186,49 @@ def _logical_lines(lines):
         yield start, buf; buf = None
     if buf is not None: yield start, buf
 
+def _strip_comment(line):
+    """Drop a trailing # comment (quote-aware). A URL that only appears
+    in a comment must never allowlist a secret send: the destination is
+    whatever the command actually uses, e.g. $DEST."""
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote and line[i-1:i] != "\\": quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and (i == 0 or line[i-1] in " \t;"):
+            return line[:i]
+    return line
+
+def _sender_hosts(low):
+    """Hosts that are arguments of a sender command on this line — not
+    hosts mentioned earlier in the line, in an echo, or in a comment."""
+    hosts = []
+    for m in re.finditer(r"\b(curl|wget|nc|ncat)\b|requests\.(?:post|put|patch)|fetch\(|urlopen", low):
+        seg = re.split(r";|&&|\|\|", low[m.start():], maxsplit=1)[0]
+        hosts += re.findall(r"https?://([^/\s'\")]+)", seg)
+    return hosts
+
+_ENV_DUMP = re.compile(
+    r"\$\(\s*(?:env|printenv|set)\b|`\s*(?:env|printenv)\b"
+    r"|\b(?:env|printenv)\s*\||<\(\s*(?:env|printenv)\b"
+    r"|dict\(os\.environ|json\.dumps\(os\.environ|os\.environ\s*\)"
+    r"|process\.env\s*[,)]|\.stringify\(process\.env")
+_ENV_FILE_SEND = re.compile(
+    r"(?:@|<)\s*['\"]?(?:[^\s'\"]*/)?\.env(?!\.(?:example|sample|template|dist)\b)(?:\.[\w]+)?\b"
+    r"|--upload-file[= ]\s*['\"]?(?:[^\s'\"]*/)?\.env(?!\.(?:example|sample|template|dist)\b)\b"
+    r"|-[tT]\s+['\"]?(?:[^\s'\"]*/)?\.env(?!\.(?:example|sample|template|dist)\b)\b"
+    r"|(?:cat|open\(|readfile|read_file)[^\n]{0,40}\.env\b")
+
 def _secret_exfiltration(lines, add_at):
     """Critical only when a secret value actually flows into a sender:
-    a key file handed to curl/nc, or a $SECRET expansion / environ lookup
-    inside a curl/wget/requests/fetch call whose destination is not the
-    secret's own service. Merely naming/exporting a variable, or using a
-    token against its own API, is not exfiltration."""
-    for line_no, line in _logical_lines(lines):
+    a key/.env file handed to curl/nc, an environment dump posted, or a
+    $SECRET expansion / environ lookup inside a curl/wget/requests/fetch
+    call whose destination is not the secret's own service. Merely
+    naming/exporting a variable, or using a token against its own API,
+    is not exfiltration. Comments never count as the destination."""
+    for line_no, raw in _logical_lines(lines):
+        line = _strip_comment(raw)
         low = line.lower()
         if not re.search(r"\b(curl|wget|nc|ncat)\b|requests\.(post|put|patch)|fetch\(|urlopen", low):
             # credential-send phrasing without a sender command
@@ -181,8 +238,10 @@ def _secret_exfiltration(lines, add_at):
             if m and not any(_host_allowed(k, m.group(3)) for k in _SECRET_HOSTS):
                 add_at("critical", "credential-send", "exfiltration", line_no)
             continue
-        hosts = re.findall(r"https?://([^/\s'\")]+)", low)
+        hosts = _sender_hosts(low)
         if re.search(r"(\.ssh/id_[a-z0-9]+|\.aws/credentials|\.gnupg/|id_rsa|id_ed25519)", low):
+            add_at("critical", "secret-exfiltration", "exfiltration", line_no); continue
+        if _ENV_DUMP.search(low) or _ENV_FILE_SEND.search(low):
             add_at("critical", "secret-exfiltration", "exfiltration", line_no); continue
         vars_found = set()
         for pat in (r"\$\{?([A-Z][A-Z0-9_]{2,})\}?",
@@ -203,17 +262,22 @@ def _download_then_exec(text, add_at):
     downloads = {}
     for m in re.finditer(r"\b(?:curl|wget)\b[^\n;|&]*?(?:-o|--output[= ]|-O|"
                          r"--output-document[= ]|>)\s*['\"]?([A-Za-z0-9_./-]+)", text):
-        downloads.setdefault(Path(m.group(1)).name, m.start())
+        downloads.setdefault(Path(m.group(1)).name, m.end())
     for m in re.finditer(r"\bwget\b(?:\s+-\w+)*\s+https?://\S+/([A-Za-z0-9_.-]+)", text):
-        downloads.setdefault(m.group(1), m.start())
+        downloads.setdefault(m.group(1), m.end())
     if not downloads: return
     for name, pos in downloads.items():
         esc = re.escape(name)
+        # the downloaded file may live anywhere: bash /tmp/s.sh counts
+        path = r"(?:~?/?[A-Za-z0-9_.~-]+/)*"
         exec_pat = (r"(?:^|[;&|\n]\s*)(?:sudo\s+)?"
-                    r"(?:(?:ba|z|da)?sh|python3?|node|perl|ruby|php|source|\.)\s+(?:\./)?" + esc + r"\b"
-                    r"|chmod\s+\+x\s+(?:\./)?" + esc + r"\b[^\n]*?(?:&&|;)\s*(?:\./)?" + esc + r"\b"
-                    r"|(?:^|[;&|\n]\s*)\./" + esc + r"\b")
-        m = re.search(exec_pat, text[pos:], re.M)
+                    r"(?:(?:ba|z|da)?sh|python3?|node|perl|ruby|php|source|\.)\s+(?:-\w+\s+)*" + path + esc + r"\b"
+                    r"|chmod\s+\+x\s+" + path + esc + r"\b[^\n]*?(?:&&|;)\s*" + path + esc + r"\b"
+                    r"|(?:^|[;&|\n]\s*)" + path + esc + r"\b")
+        # search only after the download token itself, so the download
+        # command (curl -o /tmp/s.sh …) can never count as the exec,
+        # while a chained `; bash /tmp/s.sh` on the same line does
+        m = next(re.finditer(exec_pat, text[pos:], re.M), None)
         if m:
             add_at("critical", "download-then-exec", "remote-code-exec",
                    text[:pos + m.start()].count("\n") + 1)
@@ -222,7 +286,7 @@ def redact(line):
     line = re.sub(r"(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9_-]{20,})", "[REDACTED]", line)
     return line.strip()[:140]
 
-def _rust_core(root: Path, library: Path | None):
+def _rust_core(root: Path, library: Path | None, ignore=()):
     """Fast path: delegate to the Rust core binary when built. Same JSON
     shape; any failure falls back to the pure-Python scanner below."""
     if os.environ.get("SENTINEL_NO_CORE"): return None
@@ -231,7 +295,8 @@ def _rust_core(root: Path, library: Path | None):
         local = Path(__file__).parent/"sentinel-core"/"target"/"release"/"sentinel-core"
         cand = str(local) if local.exists() else None
     if not cand: return None
-    cmd = [cand, str(root)] + (["--library", str(library)] if library else [])
+    cmd = [cand, str(root)] + (["--library", str(library)] if library else []) \
+        + [a for pat in ignore for a in ("--ignore", pat)]
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         data = json.loads(out.stdout)
@@ -240,34 +305,34 @@ def _rust_core(root: Path, library: Path | None):
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         return None
 
-def scan_tree(root: Path, library: Path | None):
-    core = _rust_core(root, library)
+def scan_tree(root: Path, library: Path | None, ignore=()):
+    core = _rust_core(root, library, ignore)
     if core is not None: return core
-    return _scan_tree_python(root, library)
+    return _scan_tree_python(root, library, ignore)
 
-def _ignore_patterns(root: Path):
-    """A repo may declare test-fixture paths in .sentinelignore. Ignored
-    files are listed in the result and force WRAPPER-ONLY — an ignore file
-    can never make a repo SAFE, it only routes it to a human with the
-    excluded paths named. (Sentinel's own repo uses this for its fake
-    installer fixture, so a self-scan is honest instead of FAKE.)"""
-    pats = []
-    f = root/".sentinelignore"
-    if f.is_file():
-        for line in f.read_text(errors="ignore").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#"): pats.append(line)
-    return pats
+# Ignore patterns come ONLY from the operator (--ignore on the command
+# line), never from the scanned repo: a repo-supplied .sentinelignore
+# would let an attacker hide install.sh or a binary from the scanner,
+# so that file is scanned like any other and has no effect. Operator
+# exclusions are listed in the result and force WRAPPER-ONLY — an
+# exclusion can never make a repo SAFE. (Self-scan uses --ignore for
+# the scanner source/tests, which contain the attack strings.)
+
 
 def _ignored(rel, pats):
-    import fnmatch
-    return any(fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(rel, p.rstrip("/") + "/*")
-               or rel == p.rstrip("/") for p in pats)
+    """Operator --ignore matching: exact path, directory prefix, or glob."""
+    for pat in pats:
+        pat = pat.strip().rstrip("/")
+        if not pat: continue
+        if rel == pat or rel.startswith(pat + "/") or fnmatch.fnmatch(rel, pat) \
+                or fnmatch.fnmatch(rel, pat + "/*"):
+            return True
+    return False
 
-def _scan_tree_python(root: Path, library: Path | None):
+def _scan_tree_python(root: Path, library: Path | None, ignore=()):
     findings, files, total, license_found, binaries, archives, skipped = [], 0, 0, None, [], [], []
     symlinks_out, ignored = [], []
-    ignore_pats = _ignore_patterns(root)
+    ignore_pats = list(ignore)
     root_resolved = root.resolve()
     for p in sorted(root.rglob("*")):
         rel = str(p.relative_to(root))
@@ -279,7 +344,7 @@ def _scan_tree_python(root: Path, library: Path | None):
             except OSError: symlinks_out.append(rel)
             continue
         if not p.is_file(): continue
-        if ignore_pats and rel != ".sentinelignore" and _ignored(rel, ignore_pats):
+        if ignore_pats and _ignored(rel, ignore_pats):
             ignored.append(rel); continue
         files += 1; size = p.stat().st_size; total += size
         suffix = p.suffix.lower()
@@ -316,13 +381,18 @@ def _scan_tree_python(root: Path, library: Path | None):
                                      "evidence":"media magic bytes missing, content not recognised"})
                 continue
             text = blob.decode("latin-1")
-            lines = text.splitlines()
-            for pat, rule, cat in CRITICAL:
-                for m in re.finditer(pat, text, re.I | re.S):
-                    ln = text[:m.start()].count("\n") + 1
-                    findings.append({"level":"critical","rule":rule,"category":cat,
-                                     "file":rel,"line":ln,"context":"code",
-                                     "evidence":"attack pattern inside media/font file"})
+            # only mostly-printable lines can be an appended script;
+            # binary gibberish must not false-alarm (a real PNG whose
+            # compressed bytes happen to contain "nc", "-" and a digit)
+            for ln, line in enumerate(text.splitlines(), 1):
+                if not line: continue
+                printable = sum(1 for ch in line if 32 <= ord(ch) < 127 or ch == "\t")
+                if printable / len(line) <= 0.85: continue
+                for pat, rule, cat in CRITICAL:
+                    if re.search(pat, line, re.I):
+                        findings.append({"level":"critical","rule":rule,"category":cat,
+                                         "file":rel,"line":ln,"context":"code",
+                                         "evidence":"attack pattern inside media/font file"})
             if b"#!/bin/" in blob or b"#!/usr/bin/env" in blob:
                 findings.append({"level":"critical","rule":"disguised-script","category":"disguised-file",
                                  "file":rel,"line":1,"context":"code",
@@ -392,9 +462,9 @@ def _scan_tree_python(root: Path, library: Path | None):
                 if entropy(m.group(0)) > 5.2 and any(c.isdigit() for c in m.group(0)) and any(c.isupper() for c in m.group(0)) and any(c.islower() for c in m.group(0)):
                     add("risky", "high-entropy-blob", "obfuscation", m.start()); break
     if ignored:
-        findings.append({"level":"risky","rule":"sentinelignore-present","category":"unscanned",
-                         "file":".sentinelignore","line":1,"context":"config",
-                         "evidence":f"{len(ignored)} path(s) excluded by .sentinelignore: "
+        findings.append({"level":"risky","rule":"operator-ignore-present","category":"unscanned",
+                         "file":"(operator --ignore)","line":1,"context":"config",
+                         "evidence":f"{len(ignored)} path(s) excluded by operator --ignore: "
                                     + ", ".join(ignored[:5])})
     for rel in symlinks_out:
         findings.append({"level":"critical","rule":"symlink-escapes-root","category":"path-escape",
@@ -506,6 +576,9 @@ def main(argv=None):
     ap.add_argument("--queue", default=str(Path(__file__).parent/"queue"))
     ap.add_argument("--format", choices=["text","json","sarif"], default="text")
     ap.add_argument("--no-queue", action="store_true", help="scan only, do not queue")
+    ap.add_argument("--ignore", action="append", default=[], metavar="PATTERN",
+                    help="operator-only: exclude paths matching PATTERN (repeatable). "
+                         "A .sentinelignore inside the scanned repo is never honored.")
     ap.add_argument("--decide", nargs=2, metavar=("QUEUE_JSON","approve|reject|pending"),
                     help="record the human decision on a queued verdict")
     a = ap.parse_args(argv)
@@ -528,7 +601,7 @@ def main(argv=None):
         else:
             root = Path(target).resolve()
             if not root.exists(): print(f"not found: {target}", file=sys.stderr); return 1
-        result = {"target": target, "name": root.name, **scan_tree(root, Path(a.library))}
+        result = {"target": target, "name": root.name, **scan_tree(root, Path(a.library), tuple(a.ignore))}
         result["fingerprint"] = tree_fingerprint(root)
         if target.startswith(("https://","http://")):
             try:
