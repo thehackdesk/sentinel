@@ -104,7 +104,7 @@ python3 sentinel.py path/to/skill --format sarif      # GitHub code scanning
 python3 sentinel.py . --ignore-file .sentinelignore   # self-scan (operator-chosen)
 python3 board.py                                      # review board -> board.html
 python3 sentinel.py --decide queue/<entry>.json approve   # human gate
-python3 -m unittest discover -s tests                 # 57 tests (+8 Rust)
+python3 -m unittest discover -s tests                 # 58 tests (+8 Rust)
 ```
 
 ## Fast core, in Rust

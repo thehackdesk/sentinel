@@ -306,6 +306,13 @@ class Review3(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.both({**MIT,name:content}),("FAKE","FAKE"))
 
+class CoreVersion(unittest.TestCase):
+    def test_rust_core_is_not_rejected_as_stale(self):
+        core = Path(__file__).parent.parent/"sentinel-core"/"target"/"release"/"sentinel-core"
+        if not core.exists(): raise unittest.SkipTest("rust core not built")
+        out = subprocess.run([str(core), "--version"], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.split()[-1], sentinel.VERSION)
+
 class RustParity(unittest.TestCase):
     CASES = {
         "safe": {**MIT,"SKILL.md":"# hi\n"},

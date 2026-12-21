@@ -8,7 +8,10 @@ Fourth independent-review round — final pre-submission polish, no new rules.
 - Known gaps documented in the README: variable-held secret destinations,
   stdin deserializers (`pickle.load(sys.stdin…)`), and the deliberate
   plain-text-counts-as-code trade-off.
-- 57 Python tests + 8 Rust tests. Self-scan (operator `--ignore-file`):
+- Rust core version synced to 0.4.3 (it still said 0.4.2, so the
+  Python front-end silently rejected it as stale and fell back).
+  A version-sync test now guards this.
+- 58 Python tests + 8 Rust tests. Self-scan (operator `--ignore-file`):
   WRAPPER-ONLY 40/100, MIT, both engines agree.
 
 ## v0.4.2 — 2026-12-21
