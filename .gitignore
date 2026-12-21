@@ -1,5 +1,5 @@
 __pycache__/
-queue/
 quarantine/
+queue/
 board.html
-*.pyc
+target/
