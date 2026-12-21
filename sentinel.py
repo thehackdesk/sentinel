@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 
 # Pipe target: a shell or interpreter, optionally through tee/cat and sudo.
 # The shell name must be a whole word, so `| sha256sum` never matches, and
@@ -447,7 +447,7 @@ def _scan_tree_python(root: Path, library: Path | None, ignore=(), ignore_file=N
             elif ctx == "fixture" and level != "critical": eff = "info"
             elif ctx == "docs" and cat in ("remote-code-exec", "exfiltration"): eff = "risky"
             elif ctx == "docs" and level != "critical": eff = "info"
-            elif ctx == "ci" and level == "risky": eff = "info"  # CI installing deps is normal
+            elif ctx == "ci" and cat == "install-risk": eff = "info"  # CI installing deps is normal
             findings.append({"level": eff, "rule": rule, "category": cat, "file": rel,
                              "line": line_no, "context": ctx,
                              "evidence": redact(lines[line_no-1]) if line_no <= len(lines) else ""})

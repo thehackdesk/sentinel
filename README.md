@@ -12,7 +12,7 @@
 
 **An agent skill is code your agent will run.**
 
-**58 Python + 8 Rust tests · ~20x faster Rust core · 0 lines of scanned code executed**
+**60 Python + 8 Rust tests · Rust core several times faster · 0 lines of scanned code executed**
 
 Built for a library of 2,200+ skills, where one fake repo — a pipe-to-shell install step, a secret-exfiltration snippet, a prompt injection hidden in `SKILL.md` — can compromise the whole setup.
 
@@ -99,8 +99,9 @@ them — and there is no exemption for detection-pattern definitions.
 Files Sentinel cannot scan (unknown type, or over the 10 MB cap) are
 reported as `skipped-unscanned-file` and force WRAPPER-ONLY: unscanned
 is never SAFE. Real-world check (2026-12-21, v0.4.0): `psf/requests`
-(128 files) → WRAPPER-ONLY risk 40/100 (one README install line, plus 13
-unscanned test-certificate files), `octocat/Hello-World` → risk 10/100
+(128 files) → WRAPPER-ONLY risk 40/100 (three install-risk findings —
+two in the `Makefile`, one in the README — plus 13 unscanned
+test-certificate files), `octocat/Hello-World` → risk 10/100
 (no licence). An independent review found bypasses in v0.3.0 (fixture
 downgrading, quarantine name collisions, stale approvals, Rust/Python
 rule drift, board XSS); v0.4.0 fixes them, with a regression test for
@@ -121,7 +122,7 @@ Optional Rust core, for speed:
 cd sentinel-core && cargo build --release
 ```
 
-Scanning is the hot path, so it has a **Rust core** (`sentinel-core/`, std-only, zero crates): parallel file walk + an Aho-Corasick automaton matching every literal trigger in one pass per file. It prints the same JSON as the Python scanner, and `sentinel.py` delegates to it automatically when the binary is built — falling back to pure Python when it isn't (`SENTINEL_NO_CORE=1` forces Python). Measured on `psf/requests` (128 files): **~90 ms Rust vs ~1,900 ms Python (median)**, same verdict on the parity test suite, which runs in CI.
+Scanning is the hot path, so it has a **Rust core** (`sentinel-core/`, std-only, zero crates): parallel file walk + an Aho-Corasick automaton matching every literal trigger in one pass per file. It prints the same JSON as the Python scanner, and `sentinel.py` delegates to it automatically when the binary is built — falling back to pure Python when it isn't (`SENTINEL_NO_CORE=1` forces Python). On `psf/requests` (128 files) the Rust core is **several times faster** than the Python scanner; the exact ratio varies by machine. Both engines return the same verdict on the parity test suite, which runs in CI.
 
 ## Commands
 
@@ -133,7 +134,7 @@ Scanning is the hot path, so it has a **Rust core** (`sentinel-core/`, std-only,
 | `python3 sentinel.py . --ignore-file .sentinelignore` | Self-scan (operator-chosen exclusions only) |
 | `python3 board.py` | Regenerate the review board (`board.html`) |
 | `python3 sentinel.py --decide queue/<entry>.json approve` | Human gate: approve a queued entry |
-| `python3 -m unittest discover -s tests` | 58 Python tests (+8 Rust) |
+| `python3 -m unittest discover -s tests` | 60 Python tests (+8 Rust) |
 
 Exit code `0` = all SAFE, `2` = something needs a human, so it drops into CI as a gate.
 
@@ -149,7 +150,7 @@ No. SAFE is evidence, not permission. A human still approves every install.
 No. A `.sentinelignore` inside a scanned repo is never honored. Exclusions come only from the operator's `--ignore` / `--ignore-file`, are listed in the result, and force WRAPPER-ONLY.
 
 **Why two engines?**
-Python runs anywhere with zero dependencies. The Rust core makes the hot path ~20x faster. A parity test suite keeps their verdicts identical.
+Python runs anywhere with zero dependencies. The Rust core makes the hot path several times faster (the exact ratio varies by machine). A parity test suite keeps their verdicts identical.
 
 **What if a file cannot be scanned?**
 It is reported as `skipped-unscanned-file` and forces WRAPPER-ONLY. Unscanned is never SAFE.

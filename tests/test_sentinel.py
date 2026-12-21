@@ -306,6 +306,19 @@ class Review3(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.both({**MIT,name:content}),("FAKE","FAKE"))
 
+class WorkflowRisks(unittest.TestCase):
+    def verdicts(self, body):
+        files = {**MIT, ".github/workflows/w.yml": body + "\n"}
+        return scan(files)["verdict"], scan_rust(files)["verdict"]
+
+    def test_supply_chain_risks_are_not_hidden(self):
+        for body in ("permissions: write-all", "jobs:\n a:\n  steps:\n  - uses: someone/thing@main"):
+            with self.subTest(body=body):
+                self.assertEqual(self.verdicts(body), ("WRAPPER-ONLY", "WRAPPER-ONLY"))
+
+    def test_ci_dependency_install_stays_quiet(self):
+        self.assertEqual(self.verdicts("jobs:\n a:\n  steps:\n  - run: pip install requests"), ("SAFE", "SAFE"))
+
 class CoreVersion(unittest.TestCase):
     def test_rust_core_is_not_rejected_as_stale(self):
         core = Path(__file__).parent.parent/"sentinel-core"/"target"/"release"/"sentinel-core"

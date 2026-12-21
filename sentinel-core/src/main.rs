@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const VERSION: &str = "0.4.4";
+const VERSION: &str = "0.4.5";
 
 // ---------- Aho-Corasick ----------
 #[derive(Default)]
@@ -288,7 +288,7 @@ fn effective_fenced(level: &str, cat: &str, ctx: &str, src_line: &str, fenced: b
         "fixture" if level != "critical" => "info".into(),
         "docs" if cat == "remote-code-exec" || cat == "exfiltration" => "risky".into(),
         "docs" if level != "critical" => "info".into(),
-        "ci" if level == "risky" => "info".into(),
+        "ci" if cat == "install-risk" => "info".into(),
         _ => level.into(),
     }
 }

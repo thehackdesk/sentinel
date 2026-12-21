@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.4.5 — 2026-12-21
+CI workflow risks are no longer hidden by context weighting.
+- The CI context rule now quiets only dependency-install findings
+  (`install-risk`). Supply-chain risks in workflows — `write-all`
+  permissions and unpinned actions — correctly return WRAPPER-ONLY
+  in both the Python scanner and the Rust core, matching the README.
+- CI dependency installs (for example `pip install`) remain quiet,
+  so normal workflows do not false-alarm.
+- Speed claim corrected: the Rust core is several times faster than
+  the Python scanner on `psf/requests`; the exact ratio varies by
+  machine, so no single multiplier is claimed.
+- Version synced to 0.4.5 across the Python front-end, the Rust core,
+  and `Cargo.toml` (guarded by the version-sync test).
+- 60 Python tests + 8 Rust tests.
+
 ## v0.4.4 — 2026-12-21
 Python 3.9 compatibility.
 - `from __future__ import annotations` added to `sentinel.py`: the
