@@ -1,0 +1,6 @@
+# Sentinel's own scanner source + tests contain the attack strings it
+# detects. Excluding them forces WRAPPER-ONLY (never SAFE) and lists
+# every excluded path in the result for a human to review.
+tests/
+sentinel.py
+sentinel-core/src/main.rs

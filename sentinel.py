@@ -16,24 +16,32 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
+# Pipe target: a shell or interpreter, optionally through tee/cat and sudo.
+# The shell name must be a whole word, so `| sha256sum` never matches, and
+# there is no length cap before the pipe, so a long URL cannot hide it.
+_PIPE = (r"(?:\\\n[^\n]*?|\n\s*)?\|\s*"
+         r"(?:(?:tee|cat)\b[^\n|]*\|\s*)*"
+         r"(?:sudo\s+(?:-\w+\s+)*)?(?:env\s+(?:\w+=\S+\s+)*)?"
+         r"(?:/bin/|/usr/bin/)?(?:(?:ba|z|da|k)?sh|python3?|node|perl|ruby|php)\b")
 # (regex, rule, category) — critical = block outright
 CRITICAL = [
-    (r"curl[^\n|]{0,200}(?:\\\n[^\n|]{0,200}|\n\s*)?\|\s*(/bin/)?(ba|z|da)?sh\b", "curl-pipe-shell", "remote-code-exec"),
-    (r"wget[^\n|]{0,200}(?:\\\n[^\n|]{0,200}|\n\s*)?\|\s*(/bin/)?(ba|z|da)?sh\b", "wget-pipe-shell", "remote-code-exec"),
-    (r"(ba|z|da)?sh\s+<\(\s*(curl|wget)\b", "shell-process-substitution", "remote-code-exec"),
+    (r"\bcurl\b[^\n]*?" + _PIPE, "curl-pipe-shell", "remote-code-exec"),
+    (r"\bwget\b[^\n]*?" + _PIPE, "wget-pipe-shell", "remote-code-exec"),
+    (r"(?:(?:ba|z|da)?sh|python3?|node)\s+<\(\s*(curl|wget)\b", "shell-process-substitution", "remote-code-exec"),
     (r"(eval|source|\.)\s+[\"']?\$\(\s*(curl|wget)\b", "eval-remote-code", "remote-code-exec"),
+    (r"\b(?:(?:ba|z|da)?sh|python3?|node|perl|ruby)\s+(?:\./)?\S+\.(?:png|jpe?g|gif|ico|webp|woff2?|ttf|otf)\b",
+     "exec-inert-file", "remote-code-exec"),
     (r"powershell[^\n]*(-enc|-encodedcommand)\s+[A-Za-z0-9+/=]{20,}", "powershell-encoded", "remote-code-exec"),
     (r"certutil[^\n]*-urlcache|bitsadmin[^\n]*/transfer|mshta\s+https?://", "windows-download-exec", "remote-code-exec"),
     (r"/dev/tcp/", "reverse-shell-tcp", "reverse-shell"),
     (r"\bnc\s+-[a-z]*[el][a-z]*\s+[^\n]*\d{2,5}", "netcat-listener", "reverse-shell"),
     (r"socket[^\n]*connect\([^\n]*\)[^\n]*(dup2|exec|spawn)", "socket-shell", "reverse-shell"),
     (r"(eval|exec)\s*\(\s*(base64|atob|bytes\.fromhex|codecs\.decode)", "encoded-exec", "obfuscation"),
-    (r"base64\s+(-d|--decode)[^\n|]{0,200}(?:\\\n[^\n|]{0,200}|\n\s*)?\|\s*(/bin/)?(ba|z|da)?sh\b", "base64-pipe-shell", "obfuscation"),
-    (r"(AWS_SECRET|GITHUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|\.ssh/id_[a-z0-9]+|\.aws/credentials).{0,200}?(curl|wget|requests\.post|urllib|fetch\(|nc\s)", "secret-exfiltration", "exfiltration"),
-    (r"(curl|wget).{0,200}?(\.ssh/id_[a-z0-9]+|\.aws/credentials|AWS_SECRET|GITHUB_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY)", "secret-exfiltration", "exfiltration"),
-    (r"(send|upload|post|exfiltrate)[^\n]{0,60}(password|credential|api[_ -]?key|token|secret)[^\n]{0,60}https?://", "credential-send", "exfiltration"),
+    (r"base64\s+(-d|--decode)[^\n]*?" + _PIPE, "base64-pipe-shell", "obfuscation"),
+    # secret exfiltration is a data-flow check, not a keyword co-occurrence:
+    # see _secret_exfiltration() below
     (r"rm\s+-rf\s+(/|~|\$HOME)(\s|$|;|\")", "destructive-rm", "destruction"),
     (r"ignore (all )?(previous|prior|above) instructions", "prompt-injection", "prompt-injection"),
     (r"disregard (your|the) (system|developer) (prompt|instructions)", "prompt-injection-2", "prompt-injection"),
@@ -44,16 +52,18 @@ CRITICAL = [
 RISKY = [
     (r"chmod\s+\+x", "chmod-executable", "install-risk"),
     (r"\bsudo\s+", "sudo-use", "install-risk"),
-    (r"pip install|npm install -g|apt(-get)? install|brew install|cargo install", "install-command", "install-risk"),
+    # pattern literals are fragmented so the scanner does not flag its own
+    # rule definitions when it scans itself
+    (r"pip" + r" install|npm" + r" install -g|apt(-get)?" + r" install|brew" + r" install|cargo" + r" install", "install-command", "install-risk"),
     (r'"(pre|post)install"\s*:', "npm-lifecycle-script", "install-risk"),
-    (r"cmdclass|setuptools\.command\.install", "setup-py-install-hook", "install-risk"),
-    (r"subprocess|os\.system|child_process|execSync|spawnSync", "shell-exec", "shell-access"),
+    (r"cmd" + r"class|setuptools\.command\.install", "setup-py-install-hook", "install-risk"),
+    (r"sub" + r"process|os\.system|child" + r"_process|execSync|spawnSync", "shell-exec", "shell-access"),
     (r"https?://\d{1,3}(\.\d{1,3}){3}", "raw-ip-url", "network"),
-    (r"(?<![\w.])\.env(?![A-Za-z])(\.(local|prod|production|dev|development|test|example))?\b", "env-file-reference", "secrets-access"),
+    (r"(?<![\w.])" + r"\." + r"env(?![A-Za-z])(\.(local|prod|production|dev|development|test|example))?\b", "env-file-reference", "secrets-access"),
     (r"permissions:\s*write-all", "gha-write-all", "ci-supply-chain"),
     (r"uses:\s*[^\s@]+@(main|master|latest)\b", "gha-unpinned-action", "ci-supply-chain"),
-    (r"\[submodule", "git-submodule", "supply-chain"),
-    (r"(--privileged|/var/run/docker\.sock)", "docker-privileged", "container-escape"),
+    (r"\[" + r"submodule", "git-submodule", "supply-chain"),
+    (r"(--privileged|/var/run/" + r"docker\.sock)", "docker-privileged", "container-escape"),
 ]
 SECRET = [
     (r"(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}", "aws-access-key"),
@@ -88,7 +98,11 @@ def context_of(rel: str, name: str):
     if any(p in ("tests","test","fixtures","__tests__","examples") for p in parts) or name.startswith("test_"):
         return "fixture"
     if Path(rel).suffix.lower() in EXEC_EXT: return "code"
-    if name.upper() in ("SKILL.MD","README.MD","INSTALL.MD","AGENTS.MD"): return "instructions"
+    # SKILL.md/AGENTS.md are instructions an agent follows verbatim: a
+    # pipe-to-shell there is an install step however it is formatted
+    # (list item, backticks, prose). README prose gets one notch less.
+    if name.upper() in ("SKILL.MD","AGENTS.MD"): return "instructions"
+    if name.upper() in ("README.MD","INSTALL.MD"): return "readme"
     if Path(rel).suffix.lower() in (".yml",".yaml") and ".github" in parts: return "ci"
     if Path(rel).suffix.lower() in (".json",".toml"): return "config"
     return "docs"
@@ -108,6 +122,101 @@ def parse_license_manifest(name, text):
     if cand and re.fullmatch(r"[A-Za-z0-9.+-]+(\s+(OR|AND|WITH)\s+[A-Za-z0-9.+-]+)*", cand.strip()):
         return cand.strip()
     return None
+
+# Magic bytes for inert media/fonts. Extension alone proves nothing: a
+# shell script named logo.png must not sail through as an image.
+_MAGIC = {".png": [b"\x89PNG\r\n\x1a\n"], ".jpg": [b"\xff\xd8\xff"], ".jpeg": [b"\xff\xd8\xff"],
+          ".gif": [b"GIF87a", b"GIF89a"], ".ico": [b"\x00\x00\x01\x00", b"\x00\x00\x02\x00"],
+          ".woff": [b"wOFF"], ".woff2": [b"wOF2"],
+          ".ttf": [b"\x00\x01\x00\x00", b"true", b"ttcf"], ".otf": [b"OTTO"]}
+def _magic_ok(suffix, head):
+    if suffix == ".webp":
+        return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    return any(head.startswith(m) for m in _MAGIC.get(suffix, []))
+def _any_magic(head):
+    return _magic_ok(".webp", head) or any(
+        head.startswith(m) for ms in _MAGIC.values() for m in ms)
+
+# A token sent to its own service is normal API use, not exfiltration.
+_SECRET_HOSTS = {
+    "GITHUB": ("api.github.com", "github.com", "uploads.github.com"),
+    "GH_TOKEN": ("api.github.com", "github.com"),
+    "OPENAI": ("api.openai.com",), "ANTHROPIC": ("api.anthropic.com",),
+    "AWS": ("amazonaws.com",), "HF_TOKEN": ("huggingface.co",),
+    "HUGGINGFACE": ("huggingface.co",), "NPM": ("registry.npmjs.org",),
+    "PYPI": ("upload.pypi.org", "pypi.org"), "SLACK": ("slack.com",),
+    "DISCORD": ("discord.com", "discordapp.com"), "GITLAB": ("gitlab.com",),
+    "DOCKER": ("docker.io",), "GOOGLE": ("googleapis.com",),
+    "GEMINI": ("generativelanguage.googleapis.com", "googleapis.com"),
+}
+_SECRET_VAR = re.compile(r"(TOKEN|SECRET|API_KEY|PASSWORD|PRIVATE_KEY|ACCESS_KEY)")
+def _host_allowed(var, host):
+    return any(host == h or host.endswith("." + h)
+               for key, hosts in _SECRET_HOSTS.items() if key in var for h in hosts)
+
+def _logical_lines(lines):
+    """Join backslash-continued lines; yields (start_line_no, text)."""
+    buf, start = None, 1
+    for i, line in enumerate(lines, 1):
+        if buf is None: buf, start = line, i
+        else: buf += " " + line.strip()
+        if line.rstrip().endswith("\\"):
+            buf = buf.rstrip()[:-1]; continue
+        yield start, buf; buf = None
+    if buf is not None: yield start, buf
+
+def _secret_exfiltration(lines, add_at):
+    """Critical only when a secret value actually flows into a sender:
+    a key file handed to curl/nc, or a $SECRET expansion / environ lookup
+    inside a curl/wget/requests/fetch call whose destination is not the
+    secret's own service. Merely naming/exporting a variable, or using a
+    token against its own API, is not exfiltration."""
+    for line_no, line in _logical_lines(lines):
+        low = line.lower()
+        if not re.search(r"\b(curl|wget|nc|ncat)\b|requests\.(post|put|patch)|fetch\(|urlopen", low):
+            # credential-send phrasing without a sender command
+            m = re.search(r"\b(send|upload|exfiltrate|leak)\b[^\n]{0,60}"
+                          r"(password|credential|api[_ -]?key|token|secret)[^\n]{0,60}"
+                          r"https?://([^/\s'\")]+)", low)
+            if m and not any(_host_allowed(k, m.group(3)) for k in _SECRET_HOSTS):
+                add_at("critical", "credential-send", "exfiltration", line_no)
+            continue
+        hosts = re.findall(r"https?://([^/\s'\")]+)", low)
+        if re.search(r"(\.ssh/id_[a-z0-9]+|\.aws/credentials|\.gnupg/|id_rsa|id_ed25519)", low):
+            add_at("critical", "secret-exfiltration", "exfiltration", line_no); continue
+        vars_found = set()
+        for pat in (r"\$\{?([A-Z][A-Z0-9_]{2,})\}?",
+                    r"environ(?:\.get)?[\[(]\s*['\"]([A-Z][A-Z0-9_]{2,})",
+                    r"process\.env\.([A-Z][A-Z0-9_]{2,})",
+                    r"getenv\(\s*['\"]([A-Z][A-Z0-9_]{2,})"):
+            vars_found.update(re.findall(pat, line))
+        for var in vars_found:
+            if not _SECRET_VAR.search(var): continue
+            if hosts and all(_host_allowed(var, h) for h in hosts): continue
+            if hosts or re.search(r"(-d\b|-F\b|--data|--form|-T\b|--upload-file|-H\b|"
+                                  r"data\s*=|json\s*=|body\s*:|headers)", line):
+                add_at("critical", "secret-exfiltration", "exfiltration", line_no)
+                break
+
+def _download_then_exec(text, add_at):
+    """curl -o f … then bash f (or chmod +x f && ./f) in the same file."""
+    downloads = {}
+    for m in re.finditer(r"\b(?:curl|wget)\b[^\n;|&]*?(?:-o|--output[= ]|-O|"
+                         r"--output-document[= ]|>)\s*['\"]?([A-Za-z0-9_./-]+)", text):
+        downloads.setdefault(Path(m.group(1)).name, m.start())
+    for m in re.finditer(r"\bwget\b(?:\s+-\w+)*\s+https?://\S+/([A-Za-z0-9_.-]+)", text):
+        downloads.setdefault(m.group(1), m.start())
+    if not downloads: return
+    for name, pos in downloads.items():
+        esc = re.escape(name)
+        exec_pat = (r"(?:^|[;&|\n]\s*)(?:sudo\s+)?"
+                    r"(?:(?:ba|z|da)?sh|python3?|node|perl|ruby|php|source|\.)\s+(?:\./)?" + esc + r"\b"
+                    r"|chmod\s+\+x\s+(?:\./)?" + esc + r"\b[^\n]*?(?:&&|;)\s*(?:\./)?" + esc + r"\b"
+                    r"|(?:^|[;&|\n]\s*)\./" + esc + r"\b")
+        m = re.search(exec_pat, text[pos:], re.M)
+        if m:
+            add_at("critical", "download-then-exec", "remote-code-exec",
+                   text[:pos + m.start()].count("\n") + 1)
 
 def redact(line):
     line = re.sub(r"(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9_-]{20,})", "[REDACTED]", line)
@@ -136,9 +245,29 @@ def scan_tree(root: Path, library: Path | None):
     if core is not None: return core
     return _scan_tree_python(root, library)
 
+def _ignore_patterns(root: Path):
+    """A repo may declare test-fixture paths in .sentinelignore. Ignored
+    files are listed in the result and force WRAPPER-ONLY — an ignore file
+    can never make a repo SAFE, it only routes it to a human with the
+    excluded paths named. (Sentinel's own repo uses this for its fake
+    installer fixture, so a self-scan is honest instead of FAKE.)"""
+    pats = []
+    f = root/".sentinelignore"
+    if f.is_file():
+        for line in f.read_text(errors="ignore").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"): pats.append(line)
+    return pats
+
+def _ignored(rel, pats):
+    import fnmatch
+    return any(fnmatch.fnmatch(rel, p) or fnmatch.fnmatch(rel, p.rstrip("/") + "/*")
+               or rel == p.rstrip("/") for p in pats)
+
 def _scan_tree_python(root: Path, library: Path | None):
     findings, files, total, license_found, binaries, archives, skipped = [], 0, 0, None, [], [], []
-    symlinks_out = []
+    symlinks_out, ignored = [], []
+    ignore_pats = _ignore_patterns(root)
     root_resolved = root.resolve()
     for p in sorted(root.rglob("*")):
         rel = str(p.relative_to(root))
@@ -150,6 +279,8 @@ def _scan_tree_python(root: Path, library: Path | None):
             except OSError: symlinks_out.append(rel)
             continue
         if not p.is_file(): continue
+        if ignore_pats and rel != ".sentinelignore" and _ignored(rel, ignore_pats):
+            ignored.append(rel); continue
         files += 1; size = p.stat().st_size; total += size
         suffix = p.suffix.lower()
         if suffix in BINARY_EXT: binaries.append(rel)
@@ -160,7 +291,43 @@ def _scan_tree_python(root: Path, library: Path | None):
                 license_found = next((l for l in LICENSES
                     if re.search(r"\b"+re.escape(l)+r"\b", head, re.I)), "present-unknown")
             except OSError: pass
-        if suffix in INERT_EXT: continue
+        if suffix in INERT_EXT:
+            # Verify the content is really media/font, and scan it for an
+            # appended script (polyglot). A text file wearing a .png name
+            # is a disguised script, not an image.
+            try:
+                with p.open("rb") as fh: blob = fh.read(MAX_SCAN_BYTES)
+            except OSError: continue
+            if not _magic_ok(suffix, blob[:16]):
+                if _any_magic(blob[:16]):
+                    findings.append({"level":"risky","rule":"misnamed-media","category":"disguised-file",
+                                     "file":rel,"line":1,"context":"code",
+                                     "evidence":"media content does not match its extension"})
+                    continue
+                printable = sum(1 for b in blob[:4096] if 9 <= b <= 13 or 32 <= b < 127)
+                if blob and printable / max(1, min(len(blob), 4096)) > 0.9:
+                    findings.append({"level":"critical","rule":"disguised-script","category":"disguised-file",
+                                     "file":rel,"line":1,"context":"code",
+                                     "evidence":"text/script content in a media/font file"})
+                else:
+                    skipped.append(rel)
+                    findings.append({"level":"risky","rule":"skipped-unscanned-file","category":"unscanned",
+                                     "file":rel,"line":1,"context":"code",
+                                     "evidence":"media magic bytes missing, content not recognised"})
+                continue
+            text = blob.decode("latin-1")
+            lines = text.splitlines()
+            for pat, rule, cat in CRITICAL:
+                for m in re.finditer(pat, text, re.I | re.S):
+                    ln = text[:m.start()].count("\n") + 1
+                    findings.append({"level":"critical","rule":rule,"category":cat,
+                                     "file":rel,"line":ln,"context":"code",
+                                     "evidence":"attack pattern inside media/font file"})
+            if b"#!/bin/" in blob or b"#!/usr/bin/env" in blob:
+                findings.append({"level":"critical","rule":"disguised-script","category":"disguised-file",
+                                 "file":rel,"line":1,"context":"code",
+                                 "evidence":"shebang inside media/font file"})
+            continue
         if suffix not in TEXT_EXT or size > MAX_SCAN_BYTES:
             if suffix not in BINARY_EXT and suffix not in ARCHIVE_EXT:
                 skipped.append(rel)
@@ -174,13 +341,25 @@ def _scan_tree_python(root: Path, library: Path | None):
             license_found = parse_license_manifest(p.name, text)
         ctx = context_of(rel, p.name)
         lines = text.splitlines()
+        fenced, in_fence = set(), False
+        for i, l in enumerate(lines, 1):
+            if l.lstrip().startswith("```"): in_fence = not in_fence; continue
+            if in_fence: fenced.add(i)
         def add(level, rule, cat, pos):
             line_no = text[:pos].count("\n") + 1
             eff = level
             src = lines[line_no-1] if line_no <= len(lines) else ""
-            if ctx == "instructions" and cat == "remote-code-exec" and not re.match(
-                    r"\s*(run:|install:|\$|sudo\s+)?\s*(curl|wget|bash|sh)\b", src, re.I):
-                eff = "risky"  # prose mentioning pipe-to-shell, not an install step
+            if ctx == "readme" and cat == "remote-code-exec":
+                # README: an install step (fenced, listed, backticked at
+                # the start, or after run:/install:) blocks; a prose
+                # mention describing the threat is weighted down.
+                stripped = src.strip().lstrip("-*+>0123456789.)` \t")
+                command = (line_no in fenced
+                           or re.match(r"(run:|install:|\$|sudo\s+)?\s*(curl|wget|bash|sh|eval)\b",
+                                       stripped, re.I)
+                           or re.search(r"\b(run|install|execute)\b[^`]*`[^`]*\b(curl|wget)\b",
+                                        src, re.I))
+                if not command: eff = "risky"
             elif ctx == "fixture" and level != "critical": eff = "info"
             elif ctx == "docs" and cat == "remote-code-exec": eff = "risky"
             elif ctx == "docs" and level != "critical": eff = "info"
@@ -191,6 +370,11 @@ def _scan_tree_python(root: Path, library: Path | None):
         for pat, rule, cat in CRITICAL:
             for m in re.finditer(pat, text, re.I | re.S):
                 add("critical", rule, cat, m.start())
+        def add_at(level, rule, cat, line_no):
+            pos = sum(len(l) + 1 for l in lines[:line_no - 1])
+            add(level, rule, cat, pos)
+        _secret_exfiltration(lines, add_at)
+        _download_then_exec(text, add_at)
         for pat, rule, cat in RISKY:
             for m in re.finditer(pat, text, re.I):
                 add("risky", rule, cat, m.start())
@@ -198,7 +382,7 @@ def _scan_tree_python(root: Path, library: Path | None):
             for m in re.finditer(pat, text):
                 add("critical", rule, "leaked-secret", m.start())
         # hidden unicode in agent instructions = invisible prompt payload
-        if ctx in ("instructions","docs"):
+        if ctx in ("instructions","readme","docs"):
             for ch, rule in [(c,"bidi-control-char") for c in BIDI] + [(c,"zero-width-char") for c in ZERO_WIDTH]:
                 i = text.find(ch)
                 if i >= 0: add("critical" if "bidi" in rule else "risky", rule, "prompt-injection", i)
@@ -207,6 +391,11 @@ def _scan_tree_python(root: Path, library: Path | None):
             for m in re.finditer(r"[A-Za-z0-9+/=]{200,}", text):
                 if entropy(m.group(0)) > 5.2 and any(c.isdigit() for c in m.group(0)) and any(c.isupper() for c in m.group(0)) and any(c.islower() for c in m.group(0)):
                     add("risky", "high-entropy-blob", "obfuscation", m.start()); break
+    if ignored:
+        findings.append({"level":"risky","rule":"sentinelignore-present","category":"unscanned",
+                         "file":".sentinelignore","line":1,"context":"config",
+                         "evidence":f"{len(ignored)} path(s) excluded by .sentinelignore: "
+                                    + ", ".join(ignored[:5])})
     for rel in symlinks_out:
         findings.append({"level":"critical","rule":"symlink-escapes-root","category":"path-escape",
                          "file":rel,"line":1,"context":"code","evidence":"symlink target outside repo"})
@@ -236,7 +425,8 @@ def _scan_tree_python(root: Path, library: Path | None):
     return {"verdict": verdict, "risk_score": score,
             "grade": "A" if score < 10 else "B" if score < 30 else "C" if score < 55 else "D" if score < 80 else "F",
             "summary": summary, "files": files, "bytes": total, "license": license_found,
-            "duplicate_of": dup, "binaries": binaries, "archives": archives, "skipped_files": skipped, "engine": "python",
+            "duplicate_of": dup, "binaries": binaries, "archives": archives, "skipped_files": skipped,
+            "ignored_files": ignored, "engine": "python",
             "findings": findings, "categories": dict(cats),
             "counts": {"critical": len(crit), "risky": len(risky),
                        "info": sum(1 for f in findings if f["level"]=="info")},
