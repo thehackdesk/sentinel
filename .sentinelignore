@@ -1,6 +1,13 @@
+# Used only when you run: python3 sentinel.py . --ignore-file .sentinelignore
+# A scanned repo's own ignore file is never applied on its own.
 # Sentinel's own scanner source + tests contain the attack strings it
 # detects. Excluding them forces WRAPPER-ONLY (never SAFE) and lists
 # every excluded path in the result for a human to review.
 tests/
 sentinel.py
 sentinel-core/src/main.rs
+sentinel-core/target/
+*__pycache__/*
+quarantine/
+queue/
+board.html

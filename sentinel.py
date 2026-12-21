@@ -22,13 +22,17 @@ VERSION = "0.4.2"
 # The shell name must be a whole word, so `| sha256sum` never matches, and
 # there is no length cap before the pipe, so a long URL cannot hide it.
 # A single pipe only: `curl … || python3 fallback.py` is an OR-fallback
-# running a local file, not stdin execution. `| python3 -m json.tool`
-# feeds stdin to a module as data, so it is not pipe-to-shell either;
-# bare `| python3` / `| python3 -` still block.
-_PIPE = (r"(?:\\\n[^\n]*?|\n\s*)?(?<!\|)\|(?!\|)\s*"
-         r"(?:(?:tee|cat)\b[^\n|]*\|\s*)*"
+# running a local file, not stdin execution; bare `| python3` /
+# `| python3 -` still block.
+# `python3 -m json.tool`, `python3 parse.py` and a `-c` one-liner that only
+# parses read the download as data, not as code. Shells are never exempt,
+# and neither is any other `-m` module.
+_DATA_ONLY = (r"(?!\s+(?:-m\s+json\.tool\b|[\w./-]+\.(?:py|js|mjs|rb|pl|php)\b"
+              r"|-[ce]\s+(?![^\n]*(?:exec|eval|\$\(|system|popen|subprocess|compile|__import__|runpy|Function))))")
+_PIPE = (r"(?:\\\n[^\n]*?|\n\s*)?(?<!\|)\|(?!\|)&?\s*"
+         r"(?:(?:tee|cat)\b[^\n|]*\|&?\s*)*"
          r"(?:sudo\s+(?:-\w+\s+)*)?(?:env\s+(?:\w+=\S+\s+)*)?"
-         r"(?:/bin/|/usr/bin/)?(?:(?:ba|z|da|k)?sh|python3?(?!\s+-m\b)|node|perl|ruby|php)\b")
+         r"(?:/bin/|/usr/bin/)?(?:(?:ba|z|da|k)?sh\b|(?:python3?|node|perl|ruby|php)\b" + _DATA_ONLY + r")")
 # (regex, rule, category) — critical = block outright
 CRITICAL = [
     (r"\bcurl\b[^\n]*?" + _PIPE, "curl-pipe-shell", "remote-code-exec"),
@@ -43,6 +47,7 @@ CRITICAL = [
     (r"\bnc\s+-[a-z]*[el][a-z]*\s+[^\n]*\d{2,5}", "netcat-listener", "reverse-shell"),
     (r"socket[^\n]*connect\([^\n]*\)[^\n]*(dup2|exec|spawn)", "socket-shell", "reverse-shell"),
     (r"(eval|exec)\s*\(\s*(base64|atob|bytes\.fromhex|codecs\.decode)", "encoded-exec", "obfuscation"),
+    (r"(eval|exec)\s*\([^)\n]*(input\s*\(|sys\.stdin|stdin\.read|readFileSync\s*\(\s*0)", "exec-stdin", "remote-code-exec"),
     (r"base64\s+(-d|--decode)[^\n]*?" + _PIPE, "base64-pipe-shell", "obfuscation"),
     # secret exfiltration is a data-flow check, not a keyword co-occurrence:
     # see _secret_exfiltration() below
@@ -187,7 +192,7 @@ def _logical_lines(lines):
     if buf is not None: yield start, buf
 
 def _strip_comment(line):
-    """Drop a trailing # comment (quote-aware). A URL that only appears
+    """Drop a trailing # or // comment (quote-aware). A URL that only appears
     in a comment must never allowlist a secret send: the destination is
     whatever the command actually uses, e.g. $DEST."""
     quote = None
@@ -196,7 +201,7 @@ def _strip_comment(line):
             if ch == quote and line[i-1:i] != "\\": quote = None
         elif ch in "\"'":
             quote = ch
-        elif ch == "#" and (i == 0 or line[i-1] in " \t;"):
+        elif (i == 0 or line[i-1] in " \t;") and (ch == "#" or line[i:i+3] == "// "):
             return line[:i]
     return line
 
@@ -273,7 +278,7 @@ def _download_then_exec(text, add_at):
         exec_pat = (r"(?:^|[;&|\n]\s*)(?:sudo\s+)?"
                     r"(?:(?:ba|z|da)?sh|python3?|node|perl|ruby|php|source|\.)\s+(?:-\w+\s+)*" + path + esc + r"\b"
                     r"|chmod\s+\+x\s+" + path + esc + r"\b[^\n]*?(?:&&|;)\s*" + path + esc + r"\b"
-                    r"|(?:^|[;&|\n]\s*)" + path + esc + r"\b")
+                    r"|(?:^|[;&|\n]\s*)(?:sudo\s+)?[\"']?(?:\.|~|\$\w+)?/(?:[^\s;&|\"']*/)?" + esc + r"\b")
         # search only after the download token itself, so the download
         # command (curl -o /tmp/s.sh …) can never count as the exec,
         # while a chained `; bash /tmp/s.sh` on the same line does
@@ -286,7 +291,7 @@ def redact(line):
     line = re.sub(r"(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9_-]{20,})", "[REDACTED]", line)
     return line.strip()[:140]
 
-def _rust_core(root: Path, library: Path | None, ignore=()):
+def _rust_core(root: Path, library: Path | None, ignore=(), ignore_file=None):
     """Fast path: delegate to the Rust core binary when built. Same JSON
     shape; any failure falls back to the pure-Python scanner below."""
     if os.environ.get("SENTINEL_NO_CORE"): return None
@@ -296,19 +301,22 @@ def _rust_core(root: Path, library: Path | None, ignore=()):
         cand = str(local) if local.exists() else None
     if not cand: return None
     cmd = [cand, str(root)] + (["--library", str(library)] if library else []) \
-        + [a for pat in ignore for a in ("--ignore", pat)]
+        + [a for pat in ignore for a in ("--ignore", pat)] \
+        + (["--ignore-file", str(ignore_file)] if ignore_file else [])
     try:
         out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
         data = json.loads(out.stdout)
+        # a stale binary would apply old rules: never trust another version
+        if data.get("scanner_version") != VERSION: return None
         data.setdefault("scanned_at", datetime.now(timezone.utc).isoformat())
         return data
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         return None
 
-def scan_tree(root: Path, library: Path | None, ignore=()):
-    core = _rust_core(root, library, ignore)
+def scan_tree(root: Path, library: Path | None, ignore=(), ignore_file=None):
+    core = _rust_core(root, library, ignore, ignore_file)
     if core is not None: return core
-    return _scan_tree_python(root, library, ignore)
+    return _scan_tree_python(root, library, ignore, ignore_file)
 
 # Ignore patterns come ONLY from the operator (--ignore on the command
 # line), never from the scanned repo: a repo-supplied .sentinelignore
@@ -329,10 +337,14 @@ def _ignored(rel, pats):
             return True
     return False
 
-def _scan_tree_python(root: Path, library: Path | None, ignore=()):
+def _scan_tree_python(root: Path, library: Path | None, ignore=(), ignore_file=None):
     findings, files, total, license_found, binaries, archives, skipped = [], 0, 0, None, [], [], []
-    symlinks_out, ignored = [], []
+    symlinks_out, ignored, text_files = [], [], []
     ignore_pats = list(ignore)
+    if ignore_file:  # operator-chosen file only; a repo's own is never read
+        for line in Path(ignore_file).read_text(errors="ignore").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"): ignore_pats.append(line)
     root_resolved = root.resolve()
     for p in sorted(root.rglob("*")):
         rel = str(p.relative_to(root))
@@ -411,6 +423,7 @@ def _scan_tree_python(root: Path, library: Path | None, ignore=()):
             license_found = parse_license_manifest(p.name, text)
         ctx = context_of(rel, p.name)
         lines = text.splitlines()
+        text_files.append((rel, ctx, text))
         fenced, in_fence = set(), False
         for i, l in enumerate(lines, 1):
             if l.lstrip().startswith("```"): in_fence = not in_fence; continue
@@ -419,7 +432,7 @@ def _scan_tree_python(root: Path, library: Path | None, ignore=()):
             line_no = text[:pos].count("\n") + 1
             eff = level
             src = lines[line_no-1] if line_no <= len(lines) else ""
-            if ctx == "readme" and cat == "remote-code-exec":
+            if ctx == "readme" and cat in ("remote-code-exec", "exfiltration"):
                 # README: an install step (fenced, listed, backticked at
                 # the start, or after run:/install:) blocks; a prose
                 # mention describing the threat is weighted down.
@@ -431,7 +444,7 @@ def _scan_tree_python(root: Path, library: Path | None, ignore=()):
                                         src, re.I))
                 if not command: eff = "risky"
             elif ctx == "fixture" and level != "critical": eff = "info"
-            elif ctx == "docs" and cat == "remote-code-exec": eff = "risky"
+            elif ctx == "docs" and cat in ("remote-code-exec", "exfiltration"): eff = "risky"
             elif ctx == "docs" and level != "critical": eff = "info"
             elif ctx == "ci" and level == "risky": eff = "info"  # CI installing deps is normal
             findings.append({"level": eff, "rule": rule, "category": cat, "file": rel,
@@ -461,10 +474,34 @@ def _scan_tree_python(root: Path, library: Path | None, ignore=()):
             for m in re.finditer(r"[A-Za-z0-9+/=]{200,}", text):
                 if entropy(m.group(0)) > 5.2 and any(c.isdigit() for c in m.group(0)) and any(c.isupper() for c in m.group(0)) and any(c.islower() for c in m.group(0)):
                     add("risky", "high-entropy-blob", "obfuscation", m.start()); break
+
+    # cross-file download-then-exec: one file downloads, another runs it
+    _dl = {}
+    for rel, ctx, text in text_files:
+        for m in re.finditer(r"\b(?:curl|wget)\b[^\n;|&]*?(?:-o|--output[= ]|-O|"
+                             r"--output-document[= ]|>)\s*['\"]?([A-Za-z0-9_./-]+)", text):
+            _dl.setdefault(Path(m.group(1)).name, (rel, m.end()))
+        for m in re.finditer(r"\bwget\b(?:\s+-\w+)*\s+https?://\S+/([A-Za-z0-9_.-]+)", text):
+            _dl.setdefault(m.group(1), (rel, m.end()))
+    for name, (dl_rel, dl_end) in _dl.items():
+        esc = re.escape(name)
+        path = r"(?:~?/?[A-Za-z0-9_.~-]+/)*"
+        exec_pat = (r"(?:^|[;&|\n]\s*)(?:sudo\s+)?"
+                    r"(?:(?:ba|z|da)?sh|python3?|node|perl|ruby|php|source|\.)\s+(?:-\w+\s+)*" + path + esc + r"\b"
+                    r"|(?:^|[;&|\n]\s*)(?:sudo\s+)?[\"']?(?:\.|~|\$\w+)?/(?:[^\s;&|\"']*/)?" + esc + r"\b")
+        for rel, ctx, text in text_files:
+            if ctx in ("docs", "readme"): continue
+            start = dl_end if rel == dl_rel else 0
+            m = re.search(exec_pat, text[start:], re.M)
+            if m:
+                ln = text[:start + m.start()].count("\n") + 1
+                findings.append({"level":"critical","rule":"download-then-exec",
+                                 "category":"remote-code-exec","file":rel,"line":ln,
+                                 "context":ctx,"evidence":redact(text.splitlines()[ln-1]) if ln <= len(text.splitlines()) else ""})
     if ignored:
         findings.append({"level":"risky","rule":"operator-ignore-present","category":"unscanned",
                          "file":"(operator --ignore)","line":1,"context":"config",
-                         "evidence":f"{len(ignored)} path(s) excluded by operator --ignore: "
+                         "evidence":f"{len(ignored)} path(s) excluded by operator --ignore/--ignore-file: "
                                     + ", ".join(ignored[:5])})
     for rel in symlinks_out:
         findings.append({"level":"critical","rule":"symlink-escapes-root","category":"path-escape",
@@ -529,7 +566,8 @@ def tree_fingerprint(root):
     return h.hexdigest()
 
 def preserved_decision(old, new):
-    if old and old.get("fingerprint") and old.get("fingerprint") == new.get("fingerprint"):
+    if (old and old.get("fingerprint") and old.get("fingerprint") == new.get("fingerprint")
+            and old.get("verdict") == new.get("verdict")):
         return old.get("decision", "pending")
     return "pending"
 
@@ -579,6 +617,8 @@ def main(argv=None):
     ap.add_argument("--ignore", action="append", default=[], metavar="PATTERN",
                     help="operator-only: exclude paths matching PATTERN (repeatable). "
                          "A .sentinelignore inside the scanned repo is never honored.")
+    ap.add_argument("--ignore-file", help="operator-only: file of paths to exclude, chosen by YOU; "
+                    "a scanned repo's own ignore file is never applied")
     ap.add_argument("--decide", nargs=2, metavar=("QUEUE_JSON","approve|reject|pending"),
                     help="record the human decision on a queued verdict")
     a = ap.parse_args(argv)
@@ -590,6 +630,8 @@ def main(argv=None):
         path.write_text(json.dumps(data, indent=2))
         print(f"{data['name']}: {data['verdict']} → {decision}"); return 0
     if not a.targets: ap.error("give at least one target (or --decide)")
+    ignore_file = Path(a.ignore_file).resolve() if a.ignore_file else None
+    if ignore_file and not ignore_file.is_file(): ap.error(f"ignore file not found: {a.ignore_file}")
     results = []
     for target in a.targets:
         if target.startswith(("https://","http://")):
@@ -601,7 +643,7 @@ def main(argv=None):
         else:
             root = Path(target).resolve()
             if not root.exists(): print(f"not found: {target}", file=sys.stderr); return 1
-        result = {"target": target, "name": root.name, **scan_tree(root, Path(a.library), tuple(a.ignore))}
+        result = {"target": target, "name": root.name, **scan_tree(root, Path(a.library), tuple(a.ignore), ignore_file)}
         result["fingerprint"] = tree_fingerprint(root)
         if target.startswith(("https://","http://")):
             try:

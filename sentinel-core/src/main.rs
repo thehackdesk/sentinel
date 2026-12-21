@@ -229,7 +229,7 @@ fn effective_fenced(level: &str, cat: &str, ctx: &str, src_line: &str, fenced: b
     // pipe-to-shell there blocks however it is formatted (list, backticks,
     // prose). README gets one notch less: an install step blocks, a prose
     // mention describing the threat is weighted down.
-    if ctx == "readme" && cat == "remote-code-exec" {
+    if ctx == "readme" && (cat == "remote-code-exec" || cat == "exfiltration") {
         let t = src_line.trim().to_lowercase();
         let stripped = t.trim_start_matches(|c: char| "-*+>0123456789.)` \t".contains(c));
         let mut head = stripped;
@@ -255,7 +255,7 @@ fn effective_fenced(level: &str, cat: &str, ctx: &str, src_line: &str, fenced: b
     }
     match ctx {
         "fixture" if level != "critical" => "info".into(),
-        "docs" if cat == "remote-code-exec" => "risky".into(),
+        "docs" if cat == "remote-code-exec" || cat == "exfiltration" => "risky".into(),
         "docs" if level != "critical" => "info".into(),
         "ci" if level == "risky" => "info".into(),
         _ => level.into(),
@@ -284,7 +284,7 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "python", "python3
 /// First token of a pipe segment, past sudo/env wrappers, as a shell or
 /// interpreter name. Whole token only: `sha256sum` is not `sh`.
 fn segment_shell(seg: &str) -> Option<&'static str> {
-    let mut toks = seg.trim().split_whitespace().peekable();
+    let mut toks = seg.trim().trim_start_matches('&').split_whitespace().peekable();
     loop {
         match toks.peek().copied() {
             Some("sudo") => {
@@ -301,12 +301,29 @@ fn segment_shell(seg: &str) -> Option<&'static str> {
     let first = toks.next()?;
     let base = first.rsplit('/').next().unwrap_or(first)
         .trim_matches(|c: char| !c.is_ascii_alphanumeric());
-    // `| python3 -m json.tool` feeds stdin to a module as data, not
-    // pipe-to-shell; bare `| python3` / `| python3 -` still block
-    if (base == "python" || base == "python3") && toks.peek().copied() == Some("-m") {
-        return None;
+    let shell = SHELLS.iter().find(|s| **s == base).copied()?;
+    // `| python3 -m json.tool`, `| python3 parse.py` and a `-c` one-liner
+    // that only parses read the download as data, not as code. Shells are
+    // never exempt, and neither is any other `-m` module; bare
+    // `| python3` / `| python3 -` still block.
+    let interpreter = ["python", "python3", "node", "perl", "ruby", "php"].contains(&shell);
+    let args: Vec<&str> = toks.collect();
+    if interpreter && first.ends_with(shell) && data_only(&args) { return None; }
+    Some(shell)
+}
+
+/// The interpreter reads the pipe as data: `-m json.tool`, a script file,
+/// or a `-c` one-liner with nothing that evaluates its input.
+fn data_only(args: &[&str]) -> bool {
+    let first = args.first().copied().unwrap_or("");
+    if first == "-m" { return args.get(1).map(|m| m.starts_with("json.tool")).unwrap_or(false); }
+    if first == "-c" || first == "-e" {
+        let code = args[1..].join(" ");
+        return !["exec", "eval", "$(", "system", "popen", "subprocess", "compile", "__import__", "runpy", "function"]
+            .iter().any(|w| code.contains(w));
     }
-    SHELLS.iter().find(|s| **s == base).copied()
+    let name = first.trim_end_matches(|c: char| c == '`' || c == ';' || c == ')');
+    !name.starts_with('-') && [".py", ".js", ".mjs", ".rb", ".pl", ".php"].iter().any(|e| name.ends_with(e))
 }
 
 /// `curl … | [tee f |] [sudo] bash` — any pipe segment after the first
@@ -518,7 +535,7 @@ fn is_secret_var(var: &str) -> bool {
 }
 
 
-/// Drop a trailing # comment (quote-aware). A URL that only appears in
+/// Drop a trailing # or // comment (quote-aware). A URL that only appears in
 /// a comment must never allowlist a secret send: the destination is
 /// whatever the command actually uses, e.g. $DEST.
 fn strip_comment(line: &str) -> String {
@@ -532,7 +549,8 @@ fn strip_comment(line: &str) -> String {
             None => {
                 if b[i] == b'"' || b[i] == b'\'' {
                     quote = Some(b[i]);
-                } else if b[i] == b'#' && (i == 0 || matches!(b[i - 1], b' ' | b'\t' | b';')) {
+                } else if (i == 0 || matches!(b[i - 1], b' ' | b'\t' | b';'))
+                    && (b[i] == b'#' || line[i..].starts_with("// ")) {
                     return line[..i].to_string();
                 }
             }
@@ -947,6 +965,12 @@ fn scan_file(root: &Path, path: &Path, ac: &Ac) -> FileResult {
         {
             push("critical", "encoded-exec", "obfuscation", ln + 1, &mut findings);
         }
+        if (l.contains("eval(") || l.contains("exec("))
+            && (l.contains("input(") || l.contains("sys.stdin") || l.contains("stdin.read")
+                || l.contains("readfilesync(0") || l.contains("readfilesync( 0"))
+        {
+            push("critical", "exec-stdin", "remote-code-exec", ln + 1, &mut findings);
+        }
         if is_env_ref(l) {
             push("risky", "env-file-reference", "secrets-access", ln + 1, &mut findings);
         }
@@ -1023,7 +1047,7 @@ fn scan_file(root: &Path, path: &Path, ac: &Ac) -> FileResult {
                 let exec_it = (SHELLS.contains(&first_base) || first == "source" || first == ".")
                     && second_base == name;
                 let direct = first_base == name
-                    && (first.starts_with("./") || first.starts_with('/') || first.starts_with("~/"));
+                    && first.contains('/') && !first.contains("://");
                 let chmod_exec = l.contains("chmod +x") && l.contains(name.as_str())
                     && (l.contains("&&") || l.contains(';'))
                     && l.matches(name.as_str()).count() >= 2;
@@ -1037,7 +1061,7 @@ fn scan_file(root: &Path, path: &Path, ac: &Ac) -> FileResult {
                         .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ';' | '&' | '|'))
                         .rsplit('/').next().unwrap_or("");
                     ((SHELLS.contains(&fb) || f == "source" || f == ".") && sb == name)
-                        || (fb == name && (f.starts_with("./") || f.starts_with('/') || f.starts_with("~/")))
+                        || (fb == name && f.contains('/') && !f.contains("://"))
                 });
                 if exec_it || direct || chmod_exec || chained {
                     push("critical", "download-then-exec", "remote-code-exec", ln + 1, &mut findings);
@@ -1110,6 +1134,76 @@ fn walk(root: &Path, out: &mut Vec<PathBuf>, symlinks_out: &mut Vec<String>, roo
     }
 }
 
+
+/// Cross-file download-then-exec: one file downloads, another runs it.
+/// Per-file detection in scan_file covers the same-file case; this pass
+/// aggregates download names and exec candidates across the whole tree.
+fn cross_file_download_exec(root: &Path, files: &[PathBuf]) -> Vec<Finding> {
+    let mut downloads: HashSet<String> = HashSet::new();
+    let mut execs: Vec<(String, String, usize, String)> = Vec::new(); // name, rel, line, ctx
+    for path in files {
+        let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let ctx = context_of(&rel, &name);
+        let Ok(bytes) = fs::read(path) else { continue };
+        if bytes.len() > 10_000_000 { continue; }
+        let text = String::from_utf8_lossy(&bytes).to_lowercase();
+        for (ln, l) in text.lines().enumerate() {
+            if contains_word(l, "curl") || contains_word(l, "wget") {
+                let toks: Vec<&str> = l.split_whitespace().collect();
+                for (i, t) in toks.iter().enumerate() {
+                    let out = if ["-o", "--output", "--output-document", ">"].contains(t) {
+                        toks.get(i + 1).copied()
+                    } else if let Some(v) = t.strip_prefix("--output=")
+                        .or_else(|| t.strip_prefix("--output-document=")) {
+                        Some(v)
+                    } else if let Some(v) = t.strip_prefix('>').filter(|v| !v.is_empty()) {
+                        Some(v)
+                    } else if let Some(v) = t.strip_prefix("-o").filter(|v| v.starts_with('/')) {
+                        Some(v)
+                    } else { None };
+                    if let Some(f) = out {
+                        let base = f.trim_matches(|c: char| matches!(c, '"' | '\'' | ';' | '&' | '|'))
+                            .rsplit('/').next().unwrap_or(f);
+                        if !base.is_empty() { downloads.insert(base.to_string()); }
+                    }
+                }
+                if contains_word(l, "wget") {
+                    if let Some(u) = toks.iter().find(|t| t.starts_with("http://") || t.starts_with("https://")) {
+                        if let Some(base) = u.rsplit('/').next() {
+                            if !base.is_empty() { downloads.insert(base.to_string()); }
+                        }
+                    }
+                }
+            }
+            if ctx == "docs" || ctx == "readme" { continue; }
+            for seg in l.split([';', '&', '|']) {
+                let seg = seg.trim_start_matches(|c: char| "-*+>`$ \t".contains(c));
+                let mut toks: Vec<&str> = seg.split_whitespace().collect();
+                if toks.first() == Some(&"sudo") { toks.remove(0); }
+                let first = toks.first().copied().unwrap_or("")
+                    .trim_matches(|c: char| matches!(c, '`' | '"' | '\''));
+                let fb = first.rsplit('/').next().unwrap_or(first);
+                let second = toks.get(1).copied().unwrap_or("")
+                    .trim_matches(|c: char| matches!(c, '`' | '"' | '\'' | ';' | '&' | '|'));
+                let sb = second.rsplit('/').next().unwrap_or(second);
+                if (SHELLS.contains(&fb) || first == "source" || first == ".") && !sb.is_empty() {
+                    execs.push((sb.to_string(), rel.clone(), ln + 1, ctx.to_string()));
+                } else if first.contains('/') && !first.contains("://") && !fb.is_empty() {
+                    execs.push((fb.to_string(), rel.clone(), ln + 1, ctx.to_string()));
+                }
+            }
+        }
+    }
+    execs.into_iter()
+        .filter(|(name, _, _, _)| downloads.contains(name))
+        .map(|(_, rel, line, ctx)| Finding {
+            level: "critical".into(), rule: "download-then-exec".into(),
+            category: "remote-code-exec".into(), file: rel, line, context: ctx,
+            evidence: "executes a file downloaded elsewhere in this repo".into(),
+        }).collect()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args[0] == "--version" {
@@ -1128,8 +1222,16 @@ fn main() {
     // binary from the scanner, so that file is scanned like any other
     // and has no effect. Operator exclusions are listed in the result
     // and force WRAPPER-ONLY — an exclusion can never make a repo SAFE.
-    let ignore_pats: Vec<String> = args.windows(2)
+    let mut ignore_pats: Vec<String> = args.windows(2)
         .filter(|w| w[0] == "--ignore").map(|w| w[1].clone()).collect();
+    // --ignore-file: a file the OPERATOR chose; a scanned repo's own
+    // ignore file is never read on its own
+    if let Some(f) = args.windows(2).find(|w| w[0] == "--ignore-file").map(|w| &w[1]) {
+        if let Ok(t) = fs::read_to_string(f) {
+            ignore_pats.extend(t.lines().map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && !l.starts_with('#')));
+        }
+    }
     let mut files = Vec::new();
     let mut ignored_files: Vec<String> = Vec::new();
     for p in all_files {
@@ -1183,7 +1285,7 @@ fn main() {
             level: "risky".into(), rule: "operator-ignore-present".into(),
             category: "unscanned".into(), file: "(operator --ignore)".into(), line: 1,
             context: "config".into(),
-            evidence: format!("{} path(s) excluded by operator --ignore: {}",
+            evidence: format!("{} path(s) excluded by operator --ignore/--ignore-file: {}",
                               ignored_files.len(),
                               ignored_files.iter().take(5).cloned().collect::<Vec<_>>().join(", ")),
         });
@@ -1196,6 +1298,7 @@ fn main() {
             context: "code".into(), evidence: "symlink target outside repo".into(),
         });
     }
+    findings.extend(cross_file_download_exec(&root, &files));
     findings.sort_by(|a, b| (&a.file, a.line, &a.rule).cmp(&(&b.file, b.line, &b.rule)));
     findings.dedup_by(|a, b| a.file == b.file && a.line == b.line && a.rule == b.rule);
     let crit = findings.iter().filter(|f| f.level == "critical").count();

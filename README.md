@@ -101,9 +101,10 @@ git clone https://github.com/thehackdesk/sentinel && cd sentinel
 python3 sentinel.py https://github.com/owner/repo     # scan + queue
 python3 sentinel.py path/to/skill --format json       # machine-readable
 python3 sentinel.py path/to/skill --format sarif      # GitHub code scanning
+python3 sentinel.py . --ignore-file .sentinelignore   # self-scan (operator-chosen)
 python3 board.py                                      # review board -> board.html
 python3 sentinel.py --decide queue/<entry>.json approve   # human gate
-python3 -m unittest discover -s tests                 # 48 tests (+8 Rust)
+python3 -m unittest discover -s tests                 # 56 tests (+8 Rust)
 ```
 
 ## Fast core, in Rust
@@ -134,11 +135,17 @@ as a gate. The OpenClaw skill lives in `skills/sentinel/SKILL.md` (copy into
 Pattern scanning is a bouncer, not a proof: novel obfuscation can slip past,
 and a SAFE verdict still needs the human gate. Sentinel never executes
 scanned code, so runtime-only behaviour is out of scope by design.
+Known gaps, stated plainly: a secret renamed through intermediate
+variables before sending is not taint-tracked; a download URL or filename
+built at runtime (string concatenation, variables) can hide the
+download-then-exec link; and an interpreter reading a download as data
+(`| python3 parse.py`) is trusted to really treat it as data — the script
+itself is still scanned, and `exec(input())`-style stdin execution blocks.
 A `.sentinelignore` inside a scanned repo is **never honored** — the repo
 being scanned does not get to choose what the scanner skips. Exclusions
-come only from the operator's `--ignore` flag, are listed in the result,
-and force WRAPPER-ONLY. Sentinel scans itself that way
-(`--ignore tests --ignore sentinel.py --ignore sentinel-core/src/main.rs …`)
+come only from the operator's `--ignore` / `--ignore-file`, are listed in
+the result, and force WRAPPER-ONLY. Sentinel scans itself that way
+(`python3 sentinel.py . --ignore-file .sentinelignore`)
 because its source and tests contain the attack strings it detects;
 self-scan verdict: WRAPPER-ONLY 40/100, never SAFE.
 Quarantine clones are keyed by a hash of the full URL and always cloned

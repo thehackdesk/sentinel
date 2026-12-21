@@ -15,10 +15,17 @@ Third independent-review round. Every item has a regression test.
   named only in a trailing comment.
 - Pipe false alarms fixed: `curl … | python3 -m json.tool` and
   `curl … || python3 fallback.py` are SAFE; bare `| python3` still blocks.
+- Cross-file download-then-exec blocked (one file downloads, another
+  runs it), and `exec(input())`-style stdin execution blocks, so the
+  data-only interpreter exemption cannot be used as a trampoline.
+- A human approval resets when the verdict changes, and a Rust binary
+  from another version is never trusted (stale rules cannot sneak back).
+- Exclusions can come from an operator-chosen `--ignore-file`; a scanned
+  repo's own ignore file is still never applied on its own.
 - Plain instruction files count as code: extensionless scripts, `.txt`
   files, `Makefile`/`Dockerfile` pipe-to-shell blocks (README.txt prose
   and LICENSE.txt keep their docs weighting).
-- 48 Python tests + 8 Rust tests. Self-scan (operator `--ignore`):
+- 56 Python tests + 8 Rust tests. Self-scan (operator `--ignore`):
   WRAPPER-ONLY 40/100, MIT, both engines agree.
 
 ## v0.4.1 — 2026-12-21
