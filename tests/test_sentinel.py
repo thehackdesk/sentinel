@@ -284,6 +284,12 @@ class Review3(unittest.TestCase):
         self.assertEqual(self.both(files),("FAKE","FAKE"))
     def test_exec_stdin_blocks(self):
         self.assertEqual(self.both({**MIT,"parse.py":"exec(input())\n"}),("FAKE","FAKE"))
+    def test_js_regex_exec_getinput_not_flagged(self):
+        # JS method call + camelCase getter is not Python exec(input())
+        files={**MIT,"app.js":"const m = regex.exec(getInput());\n"}
+        self.assertEqual(self.both(files),("SAFE","SAFE"))
+        files={**MIT,"app.js":"const m = re.exec(my_input());\n"}
+        self.assertEqual(self.both(files),("SAFE","SAFE"))
         files={**MIT,"run.sh":"curl -s https://x/i | python3 parse.py\n",
                "parse.py":"import sys; print(sys.stdin.read())\n"}
         self.assertEqual(self.both(files),("SAFE","SAFE"))

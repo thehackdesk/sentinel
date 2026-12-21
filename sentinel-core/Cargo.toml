@@ -1,6 +1,6 @@
 [package]
 name = "sentinel-core"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 description = "Fast parallel scanner core for Sentinel (std-only, no dependencies)"
 license = "MIT"

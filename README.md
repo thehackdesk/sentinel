@@ -104,7 +104,7 @@ python3 sentinel.py path/to/skill --format sarif      # GitHub code scanning
 python3 sentinel.py . --ignore-file .sentinelignore   # self-scan (operator-chosen)
 python3 board.py                                      # review board -> board.html
 python3 sentinel.py --decide queue/<entry>.json approve   # human gate
-python3 -m unittest discover -s tests                 # 56 tests (+8 Rust)
+python3 -m unittest discover -s tests                 # 57 tests (+8 Rust)
 ```
 
 ## Fast core, in Rust
@@ -136,11 +136,17 @@ Pattern scanning is a bouncer, not a proof: novel obfuscation can slip past,
 and a SAFE verdict still needs the human gate. Sentinel never executes
 scanned code, so runtime-only behaviour is out of scope by design.
 Known gaps, stated plainly: a secret renamed through intermediate
-variables before sending is not taint-tracked; a download URL or filename
+variables before sending is not taint-tracked (e.g. a token sent to a
+destination held in a variable, with an allowlisted host named only in a
+referer/header argument, can pass); a download URL or filename
 built at runtime (string concatenation, variables) can hide the
-download-then-exec link; and an interpreter reading a download as data
+download-then-exec link; an interpreter reading a download as data
 (`| python3 parse.py`) is trusted to really treat it as data — the script
-itself is still scanned, and `exec(input())`-style stdin execution blocks.
+itself is still scanned, and `exec(input())`-style stdin execution blocks,
+but a deserializer on stdin (e.g. `| python3 -c "…pickle.load(sys.stdin…)"`)
+is not yet caught; and plain-text files count as code, so a warning like
+a "never pipe a download into a shell" warning inside `notes.txt` blocks too — that trade-off
+is deliberate, since instruction files are exactly where install steps hide.
 A `.sentinelignore` inside a scanned repo is **never honored** — the repo
 being scanned does not get to choose what the scanner skips. Exclusions
 come only from the operator's `--ignore` / `--ignore-file`, are listed in

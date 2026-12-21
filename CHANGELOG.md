@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.3 — 2026-12-21
+Fourth independent-review round — final pre-submission polish, no new rules.
+- False alarm fixed in both engines: JS `regex.exec(getInput())` no longer
+  reads as Python `exec(input())` (word-boundary match on `exec`/`input`,
+  method calls excluded). `exec(input())` itself still blocks.
+- Known gaps documented in the README: variable-held secret destinations,
+  stdin deserializers (`pickle.load(sys.stdin…)`), and the deliberate
+  plain-text-counts-as-code trade-off.
+- 57 Python tests + 8 Rust tests. Self-scan (operator `--ignore-file`):
+  WRAPPER-ONLY 40/100, MIT, both engines agree.
+
 ## v0.4.2 — 2026-12-21
 Third independent-review round. Every item has a regression test.
 - **Repo-supplied `.sentinelignore` is never honored.** An attacker could

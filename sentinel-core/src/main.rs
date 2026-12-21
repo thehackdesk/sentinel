@@ -150,6 +150,37 @@ struct Finding {
     evidence: String,
 }
 
+
+// true if `needle` occurs not preceded by a word char or '.' (so JS
+// `regex.exec(getInput())` is not Python `exec(input())`)
+fn bare_call(l: &str, needle: &str) -> bool {
+    let b = l.as_bytes();
+    let mut from = 0;
+    while let Some(i) = l[from..].find(needle) {
+        let i = from + i;
+        if i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.') {
+            return true;
+        }
+        from = i + 1;
+    }
+    false
+}
+fn bare_input(l: &str) -> bool {
+    // input( as its own word: getInput( / my_input( do not count
+    let b = l.as_bytes();
+    let mut from = 0;
+    while let Some(i) = l[from..].find("input") {
+        let i = from + i;
+        let before_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        let rest = l[i + 5..].trim_start();
+        if before_ok && rest.starts_with('(') {
+            return true;
+        }
+        from = i + 1;
+    }
+    false
+}
+
 fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len() + 2);
     for c in s.chars() {
@@ -960,13 +991,13 @@ fn scan_file(root: &Path, path: &Path, ac: &Ac) -> FileResult {
         if l.contains("rm -rf /") || l.contains("rm -rf ~") || l.contains("rm -rf $home") {
             push("critical", "destructive-rm", "destruction", ln + 1, &mut findings);
         }
-        if (l.contains("eval(") || l.contains("exec("))
+        if (bare_call(l, "eval(") || bare_call(l, "exec("))
             && (l.contains("base64") || l.contains("atob") || l.contains("fromhex") || l.contains("codecs.decode"))
         {
             push("critical", "encoded-exec", "obfuscation", ln + 1, &mut findings);
         }
-        if (l.contains("eval(") || l.contains("exec("))
-            && (l.contains("input(") || l.contains("sys.stdin") || l.contains("stdin.read")
+        if (bare_call(l, "eval(") || bare_call(l, "exec("))
+            && (bare_input(l) || l.contains("sys.stdin") || l.contains("stdin.read")
                 || l.contains("readfilesync(0") || l.contains("readfilesync( 0"))
         {
             push("critical", "exec-stdin", "remote-code-exec", ln + 1, &mut findings);

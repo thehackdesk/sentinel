@@ -16,7 +16,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 
 # Pipe target: a shell or interpreter, optionally through tee/cat and sudo.
 # The shell name must be a whole word, so `| sha256sum` never matches, and
@@ -46,8 +46,8 @@ CRITICAL = [
     (r"/dev/tcp/", "reverse-shell-tcp", "reverse-shell"),
     (r"\bnc\s+-[a-z]*[el][a-z]*\s+[^\n]*\d{2,5}", "netcat-listener", "reverse-shell"),
     (r"socket[^\n]*connect\([^\n]*\)[^\n]*(dup2|exec|spawn)", "socket-shell", "reverse-shell"),
-    (r"(eval|exec)\s*\(\s*(base64|atob|bytes\.fromhex|codecs\.decode)", "encoded-exec", "obfuscation"),
-    (r"(eval|exec)\s*\([^)\n]*(input\s*\(|sys\.stdin|stdin\.read|readFileSync\s*\(\s*0)", "exec-stdin", "remote-code-exec"),
+    (r"(?<![\w.])(?:eval|exec)\s*\(\s*(base64|atob|bytes\.fromhex|codecs\.decode)", "encoded-exec", "obfuscation"),
+    (r"(?<![\w.])(?:eval|exec)\s*\([^)\n]*(\binput\s*\(|sys\.stdin|stdin\.read|readFileSync\s*\(\s*0)", "exec-stdin", "remote-code-exec"),
     (r"base64\s+(-d|--decode)[^\n]*?" + _PIPE, "base64-pipe-shell", "obfuscation"),
     # secret exfiltration is a data-flow check, not a keyword co-occurrence:
     # see _secret_exfiltration() below
