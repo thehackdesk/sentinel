@@ -11,12 +11,13 @@ review queue:
 
 Stdlib only. Nothing scanned is executed, imported, or installed.
 """
+from __future__ import annotations
 import argparse, fnmatch, hashlib, json, math, os, re, shutil, subprocess, sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 
 # Pipe target: a shell or interpreter, optionally through tee/cat and sudo.
 # The shell name must be a whole word, so `| sha256sum` never matches, and

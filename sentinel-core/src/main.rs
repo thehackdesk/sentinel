@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const VERSION: &str = "0.4.3";
+const VERSION: &str = "0.4.4";
 
 // ---------- Aho-Corasick ----------
 #[derive(Default)]

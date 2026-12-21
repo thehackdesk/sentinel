@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.4.4 — 2026-12-21
+Python 3.9 compatibility.
+- `from __future__ import annotations` added to `sentinel.py`: the
+  `Path | None` annotations no longer crash on Python 3.9, matching
+  the README's "Python 3.9+" claim. CI only ran 3.12, so this was
+  not caught earlier.
+- Version synced to 0.4.4 across the Python front-end, the Rust core,
+  and `Cargo.toml` (guarded by the version-sync test).
+- 58 Python tests + 8 Rust tests. Self-scan (operator `--ignore-file`):
+  WRAPPER-ONLY 40/100, MIT, both engines agree.
+
 ## v0.4.3 — 2026-12-21
 Fourth independent-review round — final pre-submission polish, no new rules.
 - False alarm fixed in both engines: JS `regex.exec(getInput())` no longer
