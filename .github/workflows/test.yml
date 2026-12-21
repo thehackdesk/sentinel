@@ -9,22 +9,27 @@ permissions:
 
 jobs:
   test:
-    name: Python and Rust tests
+    name: Rust and Python tests
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust core
+        run: cargo build --release --manifest-path sentinel-core/Cargo.toml
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path sentinel-core/Cargo.toml
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      # Python tests run after the Rust build so the verdict-parity
+      # cross-check against the Rust binary actually runs in CI.
       - name: Run Python tests
         run: python -m unittest discover -s tests -v
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Run Rust tests
-        run: cargo test --manifest-path sentinel-core/Cargo.toml
