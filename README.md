@@ -5,6 +5,7 @@
 ![Rust](https://img.shields.io/badge/Rust-core-orange?logo=rust&logoColor=white)
 ![Tests](https://img.shields.io/github/actions/workflow/status/thehackdesk/sentinel/test.yml?label=tests)
 ![Top language](https://img.shields.io/github/languages/top/thehackdesk/sentinel)
+![Downloads](https://img.shields.io/github/downloads/thehackdesk/sentinel/total)
 ![License](https://img.shields.io/github/license/thehackdesk/sentinel)
 
 **An agent skill is code your agent will run.** New skills arrive as GitHub

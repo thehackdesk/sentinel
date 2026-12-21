@@ -1,0 +1,4 @@
+# Make GitHub Linguist count both engines (Rust core is real source, not vendored)
+*.rs linguist-detectable=true linguist-language=Rust
+*.py linguist-detectable=true linguist-language=Python
+tests/fixtures/** linguist-vendored=false

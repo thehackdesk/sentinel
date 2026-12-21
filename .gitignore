@@ -3,3 +3,6 @@ quarantine/
 queue/
 board.html
 target/
+*.pyc
+.DS_Store
+sentinel-core/target/
