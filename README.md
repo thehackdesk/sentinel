@@ -1,22 +1,24 @@
-# Sentinel 🛡️ — the bouncer for your agent's skill library
+# Sentinel
+
+*He says nothing. He scans everything. Nothing installs without a human.*
 
 ![Latest release](https://img.shields.io/github/v/release/thehackdesk/sentinel?include_prereleases&label=Latest%20release)
 ![Python](https://img.shields.io/badge/Python-3.9%2B-blue?logo=python&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-core-orange?logo=rust&logoColor=white)
 ![Tests](https://img.shields.io/github/actions/workflow/status/thehackdesk/sentinel/test.yml?label=tests)
-![Top language](https://img.shields.io/github/languages/top/thehackdesk/sentinel)
-![Downloads](https://img.shields.io/github/downloads/thehackdesk/sentinel/total)
 ![License](https://img.shields.io/github/license/thehackdesk/sentinel)
 
-**An agent skill is code your agent will run.** New skills arrive as GitHub
-links, and one fake repo — a `curl | bash` install step, a secret-exfiltration
-snippet, a prompt injection hidden in `SKILL.md` — can compromise the whole
-setup. I maintain a library of 2,200+ skills, so I built **Sentinel**: an
-OpenClaw agent that guards the library *before* anything installs.
+![Sentinel — SAFE, WRAPPER-ONLY, FAKE](assets/hero.svg)
 
-Drop a link in chat → Sentinel shallow-clones it into quarantine, scans it
-read-only (**nothing executes, ever**), and routes a verdict with evidence to
-a human review board:
+**An agent skill is code your agent will run.**
+
+**58 Python + 8 Rust tests · ~15x faster Rust core · 0 lines of scanned code executed**
+
+Built for a library of 2,200+ skills, where one fake repo — a pipe-to-shell install step, a secret-exfiltration snippet, a prompt injection hidden in `SKILL.md` — can compromise the whole setup.
+
+---
+
+Drop a link in chat. Sentinel shallow-clones it into quarantine, scans it read-only (**nothing executes, ever**), and routes a verdict with evidence to a human review board.
 
 | Verdict | Meaning | What happens |
 |---|---|---|
@@ -24,9 +26,19 @@ a human review board:
 | ⚠️ **WRAPPER-ONLY** | risky install steps / no licence | reference only, upstream never runs |
 | ⛔ **FAKE** | critical pattern / leaked secret / binary | blocked, with file:line evidence |
 
-Every scan gets a **risk score (0–100) + grade**, a one-line summary, and a
-queue entry a human approves or rejects. A SAFE verdict is evidence, not
-permission — **nothing installs without human approval.**
+Every scan gets a **risk score (0–100) + grade**, a one-line summary, and a queue entry a human approves or rejects. A SAFE verdict is evidence, not permission — **nothing installs without human approval.**
+
+## Numbers
+
+![Sentinel numbers](assets/numbers.svg)
+
+Real-world check (2026-12-21): `psf/requests` (128 files) → WRAPPER-ONLY, risk 40/100. `octocat/Hello-World` → risk 10/100 (no licence). Sentinel scanning itself → WRAPPER-ONLY 40/100, never SAFE.
+
+## Before / after
+
+![Before and after Sentinel](assets/before-after.svg)
+
+Without Sentinel, a link dropped in chat can become code running on your machine. With Sentinel, it becomes a verdict, evidence, and a human decision first.
 
 ```console
 $ python3 sentinel.py https://github.com/psf/requests tests/fixtures/fake
@@ -40,13 +52,15 @@ $ python3 sentinel.py https://github.com/psf/requests tests/fixtures/fake
    [critical] curl-pipe-shell — install.sh:2
 ```
 
-## How OpenClaw does the work
+## How it works
+
+![How Sentinel works](assets/how-it-works.svg)
 
 ```mermaid
 flowchart LR
   A[Link dropped in chat] --> B[OpenClaw agent]
   B --> C[Quarantine clone<br/>submodules off]
-  C --> D[Sentinel scan<br/>read-only, stdlib Python]
+  C --> D[Sentinel scan<br/>read-only]
   D --> E{Verdict + risk score}
   E --> F[Review board queue]
   F --> G{Human approve?}
@@ -54,9 +68,7 @@ flowchart LR
   G -->|no| I[Blocked / wrapper only]
 ```
 
-OpenClaw receives the link, runs the scanner as a tool, reads the verdict
-JSON, regenerates the review board, and asks the human before any install.
-That is a stateful workflow with a human gate — not code generation.
+OpenClaw receives the link, runs the scanner as a tool, reads the verdict JSON, regenerates the review board, and asks the human before any install. That is a stateful workflow with a human gate — not code generation.
 
 ## What it catches
 
@@ -94,41 +106,53 @@ downgrading, quarantine name collisions, stale approvals, Rust/Python
 rule drift, board XSS); v0.4.0 fixes them, with a regression test for
 each and a Python↔Rust verdict-parity test.
 
-## Quickstart
+## Install
 
 ```bash
 git clone https://github.com/thehackdesk/sentinel && cd sentinel
-python3 sentinel.py https://github.com/owner/repo     # scan + queue
-python3 sentinel.py path/to/skill --format json       # machine-readable
-python3 sentinel.py path/to/skill --format sarif      # GitHub code scanning
-python3 sentinel.py . --ignore-file .sentinelignore   # self-scan (operator-chosen)
-python3 board.py                                      # review board -> board.html
-python3 sentinel.py --decide queue/<entry>.json approve   # human gate
-python3 -m unittest discover -s tests                 # 58 tests (+8 Rust)
+python3 sentinel.py https://github.com/owner/repo
 ```
 
-## Fast core, in Rust
+Stdlib-only Python 3.9+ — no dependencies, runs anywhere OpenClaw does. The OpenClaw skill lives in `skills/sentinel/SKILL.md` (copy into `~/.openclaw/workspace/skills/`).
 
-Scanning is the hot path, so it has a **Rust core**
-(`sentinel-core/`, std-only, zero crates): parallel file walk across
-worker threads + an Aho-Corasick automaton matching every literal trigger
-in one pass per file. It prints the same JSON as the Python scanner, and
-`sentinel.py` delegates to it automatically when the binary is built —
-falling back to pure Python when it isn't (`SENTINEL_NO_CORE=1` forces
-Python). Measured on `psf/requests` (128 files): **~30 ms Rust vs
-~460 ms Python; both engines return the same verdict on the parity
-test suite, which runs in CI.**
+Optional Rust core, for speed:
 
 ```bash
-cd sentinel-core && cargo build --release   # optional, for speed
-cargo test                                  # 8 core tests
+cd sentinel-core && cargo build --release
 ```
 
-Stdlib-only Python 3.9+ otherwise — no dependencies, runs anywhere
-OpenClaw does.
-Exit code `0` = all SAFE, `2` = something needs a human, so it drops into CI
-as a gate. The OpenClaw skill lives in `skills/sentinel/SKILL.md` (copy into
-`~/.openclaw/workspace/skills/`).
+Scanning is the hot path, so it has a **Rust core** (`sentinel-core/`, std-only, zero crates): parallel file walk + an Aho-Corasick automaton matching every literal trigger in one pass per file. It prints the same JSON as the Python scanner, and `sentinel.py` delegates to it automatically when the binary is built — falling back to pure Python when it isn't (`SENTINEL_NO_CORE=1` forces Python). Measured on `psf/requests` (128 files): **~30 ms Rust vs ~460 ms Python**, same verdict on the parity test suite, which runs in CI.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `python3 sentinel.py <url-or-path>` | Scan a repo or skill, queue the verdict |
+| `python3 sentinel.py <path> --format json` | Machine-readable verdict |
+| `python3 sentinel.py <path> --format sarif` | GitHub code scanning output |
+| `python3 sentinel.py . --ignore-file .sentinelignore` | Self-scan (operator-chosen exclusions only) |
+| `python3 board.py` | Regenerate the review board (`board.html`) |
+| `python3 sentinel.py --decide queue/<entry>.json approve` | Human gate: approve a queued entry |
+| `python3 -m unittest discover -s tests` | 58 Python tests (+8 Rust) |
+
+Exit code `0` = all SAFE, `2` = something needs a human, so it drops into CI as a gate.
+
+## FAQ
+
+**Does Sentinel run the code it scans?**
+No. Nothing executes, ever. Quarantine clones are read-only, submodules off.
+
+**Is SAFE a guarantee?**
+No. SAFE is evidence, not permission. A human still approves every install.
+
+**Can a scanned repo hide files from Sentinel?**
+No. A `.sentinelignore` inside a scanned repo is never honored. Exclusions come only from the operator's `--ignore` / `--ignore-file`, are listed in the result, and force WRAPPER-ONLY.
+
+**Why two engines?**
+Python runs anywhere with zero dependencies. The Rust core makes the hot path ~15x faster. A parity test suite keeps their verdicts identical.
+
+**What if a file cannot be scanned?**
+It is reported as `skipped-unscanned-file` and forces WRAPPER-ONLY. Unscanned is never SAFE.
 
 ## Honest limitations
 
@@ -159,5 +183,9 @@ fresh; a human approval is preserved across re-scans only when the
 tree's content fingerprint is unchanged — changed content goes back to
 pending.
 
-Built during the OpenClaw Challenge entry period (Dec 16–23, 2026) —
-Workshop Wonders track.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Built during the OpenClaw Challenge entry period (Dec 16–23, 2026) — Workshop Wonders track.
