@@ -1,0 +1,5 @@
+__pycache__/
+queue/
+quarantine/
+board.html
+*.pyc
