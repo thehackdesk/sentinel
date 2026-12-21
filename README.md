@@ -1,5 +1,10 @@
 # Sentinel 🛡️ — OpenClaw Challenge entry
 
+![Latest release](https://img.shields.io/github/v/release/thehackdesk/sentinel?include_prereleases&label=Latest%20release)
+![Python](https://img.shields.io/badge/Python-3.9%2B-blue?logo=python&logoColor=white)
+![Top language](https://img.shields.io/github/languages/top/thehackdesk/sentinel)
+![License](https://img.shields.io/github/license/thehackdesk/sentinel)
+
 An OpenClaw agent that guards a skill/repo library **before** install.
 Drop a GitHub link in chat → it clones to quarantine, scans without
 executing anything, and routes a verdict to a review board:
